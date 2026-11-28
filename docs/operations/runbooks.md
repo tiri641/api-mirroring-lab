@@ -42,6 +42,7 @@
 - AppConfig invalid/ESM guard失敗: Lambda②が対象ESMを自動disableする。`Disabled`にならない、guard error、またはDLQ増加が続く場合はCriticalとしてUAT ALB拒否を適用し、queue/DLQを保全する。
 - 再開: mask policy/Secret/queue age/DLQを確認 → `mirroringEnabled=true`、`sqsEnqueueEnabled=true`、`uatForwardingEnabled=true`を順に反映 → 伝播確認 → 最後にMapping enable → 低流量で確認。実効条件は全flagとAppConfigValidのANDであり、不一致ならOFFを有効とする。
 - SQS circuit breakerがOpenの場合は、失敗数、VPCE/SQS状態、hard deadline、Prod p95を確認し、30秒のcooldown後に低流量でHalf-Open試行する。3回連続成功でClosed、失敗で再度Openとし、Prod p95悪化時は再試行しない。
+- SQS circuit breakerがOpenの場合は、失敗数、VPCE/SQS状態、hard deadline、Prod p95を確認し、30秒のcooldown後に低流量でHalf-Open試行する。3回連続成功でClosed、失敗で再度Openとし、Prod p95悪化時は再試行しない。
 - 個人情報漏えい疑いではSQS登録とUAT転送を両方止め、既存queue/DLQを削除せず保全する。
 - ESM停止のquiesce条件は、要求後60秒以内に`Disabled`、Lambda② `ConcurrentExecutions=0`、in-flight=0を確認すること。確認できない場合はUAT ALB拒否/token revokeを適用し、visibility timeout中のメッセージを再送せず保全する。
 
@@ -50,6 +51,6 @@
 1. mirroring停止、queue/DLQの保全と必要な証跡取得。
 2. `Project=api-mirroring-lab`タグでECS、ALB、RDS、DynamoDB、VPCE、Peering、API Gateway、Lambda、SQS/DLQ、AppConfig、Secrets/KMS、SNS、Scheduler、Route 53、CloudWatch Logs/EMF、metrics、alarms、Dashboard、ECR、S3、Private Health Check Source、EIPを棚卸しする。
 3. ECR images、CloudWatch logs、S3 artifacts、RDS snapshot、証明書、監査ログの保持期限と所有者を決める。RDS final/manual snapshotは削除または保持を承認記録する。
-4. Scheduler/EventBridge、Route 53 records/PHZ、Health Check、Private API custom domain/association、VPCE、Peeringを依存順に削除する。Private CAを使用した場合はCA、証明書、OCSP設定も削除/保持確認する。
+4. Scheduler/EventBridge、Route 53 records/PHZ、Health Check、Private API custom domain/association、VPCE、Peeringを依存順に削除する。Health Check Sourceと関連Health Checkを削除した後、`AWSServiceRoleForRoute53PrivateHealthChecks`の削除可否を承認し、Private CAを使用した場合はCA、証明書、OCSP設定も削除/保持確認する。
 5. ECS/ALB/RDS/DynamoDB、Lambda/API Gateway、SQS/DLQ、AppConfig、Secrets/KMS、SNS、ECR、S3、CloudWatch Logs/EMF、alarms、Dashboardを削除し、Private Health Check Source、EIP、各ARNが`Describe`で残っていないことを確認する。CloudWatch Metrics自体は個別削除できないため新規EMF出力を停止し、15か月の失効を記録する。RDSの`backup_retention_period`、`DeleteAutomatedBackups`、final/manual snapshotの保持または削除を明示的に記録し、t4g系のCPU credit課金も確認する。
 6. Cost Explorer/Budgetsで翌日・7日後の残存課金を確認し、削除実施者、確認者、時刻、保持したリソースを記録する。
