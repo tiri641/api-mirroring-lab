@@ -1,0 +1,75 @@
+# 要件整理・制約
+
+## 1. 対象
+
+サービスAがサービスB本番へ送るHTTP APIを、中継基盤で受信する。中継基盤は本番へ同期転送し、その本番レスポンスだけをサービスAへ返す。認証済みでミラーリング対象のリクエストだけを、個人情報を決定的に変換してSQS FIFOへ登録し、Lambda②がUATへ非同期転送する。
+
+## 2. 機能要件
+
+| ID | 要件 | Phase | 判定条件 |
+|---|---|---|---|
+| FR-001 | サービスAはNext.js画面からユーザーCRUDを実行する | 1 | 直接接続で登録・一覧・取得・更新・削除が成功 |
+| FR-002 | サービスBは本番/UATで同一コードベースを使う | 1 | 環境設定と認証情報だけが異なる |
+| FR-003 | Private REST API Gatewayで汎用プロキシを提供する | 3 | HTTP method/path/query/許可ヘッダー/bodyを契約どおり転送 |
+| FR-004 | Lambda①は本番APIへ同期転送する | 3 | 本番レスポンスをサービスAへ返し、UAT応答を混入しない |
+| FR-005 | AppConfigでroute単位のミラーリングを制御する | 5 | 未登録/無効/取得失敗はUAT転送なし |
+| FR-006 | SQS FIFOでUAT転送を非同期化する | 4 | 同一MessageGroup内の順序、異なるGroupの並列性を確認 |
+| FR-007 | Lambda②はUATへ転送し、失敗を分類する | 4 | 429/5xx/timeoutだけ再試行し、永久失敗を隔離 |
+| FR-008 | DLQ/failure queueから手動再送できる | 4/5 | 再送権限・監査・冪等性を確認 |
+| FR-009 | Lambda③がPrimary/Secondaryを個別監視する | 6 | 中継障害と本番障害を区別できる |
+| FR-010 | Route 53 Private Hosted ZoneでFailoverする | 6 | 同一DNS名のPrimary/Secondaryを切替え、RTOを実測 |
+| FR-011 | 構造化ログ・CloudWatch/SNS/Dashboardを提供する | 5 | Correlation IDで処理経路を追跡 |
+| FR-012 | Fault Injectionをハンズオン専用にする | 8 | 本番で無効・非認証起動不可 |
+
+## 3. 非機能要件
+
+| ID | 要件 | 設計上の扱い |
+|---|---|---|
+| AV-001 | 中継障害RTO目標1分、最大5分 | 1分Scheduler×2回では2分以上になるため、Route 53 Private Endpoint Health Check候補と実測を併用。保証値ではない |
+| AV-002 | 欠損原因をCorrelation ID単位で識別 | 永続台帳は作らず、構造化ログ・SQS/DLQ・UATDB・検証ツールで突合 |
+| AV-003 | UAT障害を本番へ波及させない | SQS、Lambda②Reserved/MaximumConcurrency、短い同期待ち時間 |
+| AV-004 | UAT重複を業務効果1回にする | UAT DBのIdempotency Key UNIQUE制約と同一トランザクション。FIFOだけに依存しない |
+| AV-005 | transientのみ最大3 retry | Lambda②内のHTTP試行を初回含む4回とし、失敗イベントを隔離。SQS receive countとHTTP試行回数を分離記録 |
+| PF-001 | 本番p95増加目標300ms以内 | ベースラインをPhase 1で計測し、同期本番転送とSQS登録待ちの寄与を別計測 |
+| PF-002 | UAT連携p95 5秒以内 | Lambda①受信時刻からUAT受信/完了までをCorrelation IDで測定 |
+| PF-003 | 同一リソース順序維持 | MessageGroupId=マスキング済みresource key。送信元の並行送信順序は保証外として測定 |
+| PF-004 | UAT負荷制御 | FIFO、BatchSize、MaximumConcurrency、ReservedConcurrency、滞留アラーム |
+| SE-001 | PIIをSQSへ生で入れない | allowlist policy、HMAC-SHA256、Authorization除去、失敗時fail-closed |
+| SE-002 | 本番/UAT認証情報分離 | Lambda①は本番認証/HMAC、Lambda②はUAT認証だけ取得 |
+| SE-003 | 機密情報をログに出さない | body/token/password/HMAC key/PII URLを禁止 |
+| OP-001 | Critical/Warning/Infoを通知 | CloudWatch Alarm/SNS/Dashboard、低トラフィック時のp95の扱いを明記 |
+| OP-002 | CodeDeployなしで安全なデプロイ | ECS標準更新、Lambda Version/Alias weighted routing、GitHub Actions手動承認/自動ロールバック |
+| OP-003 | 登録とUAT転送を独立停止 | AppConfigのenqueue flag、Event Source Mapping停止とforwarder flagを組み合わせる |
+| CO-001 | 月額3,000円暫定予算 | 常時HA構成では不成立。短時間稼働/削除手順/予算通知を必須とする |
+
+## 4. 制約・非目的
+
+- サービスAはPhase 1で固定した後に変更しない。ミラーリング実装を持たせない。
+- 独自ドメイン購入、Vercel実デプロイ、CodeDeploy、EKS、Terraform、Kafka、Outbox、自動結果比較基盤は対象外。
+- RDSは本番/UATで別インスタンス。RDS共有、公開、実個人情報の使用は禁止。
+- Route 53はHTTPプロキシではない。DNS TTL、接続再利用、クライアントのキャッシュによりRTOは変動する。
+- Lambdaのレスポンス返却後に未完了の非同期処理を残す実装は禁止。SQS登録はbounded timeoutまで待って結果を確定する。
+
+## 5. 今回の検証プロファイル（本番想定との差分）
+
+月額3,000円の制約を踏まえ、AWS上のハンズオンは常時稼働の高可用性構成ではなく、次の低コストプロファイルを候補とする。ただし、Application Load Balancerは異なる2つのAZのサブネットを要求し、ターゲットも有効化した各AZに必要になるため、完全なシングルAZにはできない。
+
+- 各VPCはAZ-a/AZ-bのサブネットを作成する。
+- Internal ALBは2AZで構成する。
+- Service A、Service B本番、Service B UATは各1タスクをAZ-a/AZ-bへ1台ずつ配置する。
+- RDSはDB subnet groupを2AZとするが、DBインスタンスはSingle-AZとする。
+- Interface VPC Endpointは原則1AZだけに配置し、Endpoint障害時の可用性を検証対象外とする。
+- NAT Gateway、RDS Multi-AZ、Private CA、常時稼働の冗長タスクは採用しない。
+
+このプロファイルは「ALBの作成要件を満たす最小構成」であり、AZ障害に耐えるHA構成ではない。実運用想定では、ECSタスク、Interface Endpoint、RDSを2AZ以上へ冗長化する。
+
+## 6. 要件の矛盾・実装前に承認が必要な事項
+
+| ID | 内容 | 推奨案 | 承認/実測 |
+|---|---|---|---|
+| C-001 | 1分間隔・連続2回失敗とRTO1分は同時成立しない | Lambda③は1分診断、Route 53 Private Endpoint Health Checkを10秒/30秒・閾値2の自動切替候補にする | Phase 6でAWS上の実測が必要 |
+| C-002 | `example.internal`に公開ACM証明書は発行できない | ラボCA証明書をACMへインポートし、サービスAにCAを配布。実運用は既存PKI/AWS Private CAを別見積 | 証明書運用方針の承認が必要 |
+| C-003 | 月額3,000円と3VPC/ALB/RDS/Endpoint常時稼働は不成立 | Phase 1はDocker、AWSは時間課金の短時間検証。今回のAWSはALB制約対応の低コストプロファイル、常時HAは別予算 | 予算または構成プロファイルの承認が必要 |
+| C-004 | サーバー生成IDをPOST後にマスクするには応答依存になる | ハンズオンのPOSTはクライアント生成IDを必須にする。既存APIで不可なら専用IDマッピング設計を追加 | API契約確認が必要 |
+| C-005 | 30秒遅延はAPI Gateway同期制約に近い | 同期経路の障害注入は8/15/25秒、30秒はUAT非同期の試験にする | テスト仕様承認が必要 |
+| C-006 | Private Endpoint Health CheckのHealth Check Sourceは通常3 AZを要求し、原則2 AZと衝突する | 2 AZのCloudWatch Alarm方式を採るか、Common VPCだけ3 AZに拡張するかを承認 | Phase 6実証が必要 |
