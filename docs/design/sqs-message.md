@@ -12,8 +12,9 @@
   "routeTemplate": "/users/:id",
   "path": "/users/<masked-id-hmac32>",
   "query": {},
-  "headers": {"content-type":"application/json","accept":"application/json"},
+  "headers": {"content-type":"application/json","accept":"application/json","if-match":"\"user-v1\""},
   "body": {"id":"<masked-id-hmac32>","name":"masked_name_<hmac32>"},
+  "sequence": 2,
   "resourceKey": "<group-hmac32>",
   "maskingPolicy": "user-update",
   "maskingPolicyVersion": 1,
@@ -25,10 +26,14 @@
 
 実際のサンプルは疑似値だけを使う。Authorization、Cookie、DB password、HMAC key、原文body/responseは含めない。Path/query/headerの各値はmasking policyで許可されたものだけを保存する。
 
+`sequence`はversioned user mutation routeだけに含める正の整数で、POSTは1、成功したPUT/DELETEはProdの成功ETag versionとなる。PUT/DELETEの`If-Match`は許可headerとして保持し、Lambda②からUATへ転送する。本文の`groupId`は`resourceKey`と同一値であり、Lambda①は`MessageGroupId=resourceKey=groupId`を設定する。この対応を変更してはならず、Lambda③のDLQ guardはSQSイベントの`MessageGroupId`、本文の`sequence`、`requestId`で`MirrorGroupBlocks`を特定する。sequence契約を持たないrouteはミラー対象外とし、GET/healthなどはSQSへ登録しない。`requestId`はLambda①がUUID v4 raw値を`mirroring/hmac/key`で`HMAC-SHA256("request-id|projectEpoch|" + rawRequestId)`として変換した64桁hexとする。`failureRecordId=requestId`であり、二重HMACは行わない。
+
+Lambda②はUATへ送る前にDynamoDB sequence recordが`ENQUEUED`であること、Groupがblockedでないこと、`sequence=lastCompletedSequence+1`であることを確認する。UAT成功/同一hash再生のstatusとETag versionがsequenceに一致し、DynamoDBで`COMPLETE`/`lastCompletedSequence`更新が終わってからSQSをACKする。`PROD_ACCEPTED`、`SEND_PENDING`、`ENQUEUE_UNKNOWN`などの未確定状態はUATへ送らない。
+
 ## FIFO属性
 
-- `MessageGroupId`: `resourceKey`（32文字のHMAC hex、64文字以内）。resource keyがない場合は登録しない。Group用HMAC keyはマスキング用key・Idempotency用keyと分離し、14日間のqueue drain完了前にローテーションしない。
-- `MessageDeduplicationId`: 通常送信は`requestId`（HMAC済み64hex）、手動再送は再送ごとに生成したopaqueな再送ID。FIFOの5分dedupは補助であり、業務冪等性の根拠ではない。
+- `MessageGroupId`: `resourceKey`（32文字のHMAC hex、64文字以内）。resource keyがない場合は登録しない。Group用secretは`mirroring/group/key`で、マスキング用key・Idempotency用keyと分離する。project epoch中のin-place rotationは禁止。
+- `MessageDeduplicationId`: 通常送信はHMAC済み`idempotencyKey`（64hex）、手動再送は再送ごとに生成したopaqueな再送ID。FIFOの5分dedupは補助であり、業務冪等性の根拠ではない。
 - `DelaySeconds`: 初期0。backoffはLambda②のHTTP retryまたはvisibility制御で扱う。
 - `MessageAttributes`: `correlationId`, `routeTemplate`, `schemaVersion`, `maskingPolicyVersion`（PIIを含めない）。
 
@@ -36,12 +41,14 @@
 
 | キュー | 種別 | 用途 | 保持/ACK |
 |---|---|---|---|
-| `uat-mirror.fifo` | FIFO | 通常のUAT転送 | 14日。UAT成功またはfailure queue送信成功後にACK |
-| `uat-mirror-dlq.fifo` | FIFO | Lambda②の予期しないhandler失敗 | 14日。元queueのredrive先。`maxReceiveCount=2`。HTTP retryではなく、stale lease guardがESMを止めるまでの保護再受信 |
-| `uat-mirror-failure.fifo` | FIFO | 400/401/403/404、retry exhausted、blockedGroup | 14日。manualReplayStateを付けて手動再送 |
+| `uat-mirror.fifo` | FIFO | 通常のUAT転送 | 14日。UAT成功、またはfailure queueの`sourceAckReady`確認後にACK |
+| `uat-mirror-dlq.fifo` | FIFO | Lambda②の予期しないhandler失敗 | 14日。元queueのredrive先。`maxReceiveCount=2`。DLQ guardがmain ESMを停止・Groupをblocked化し、masked failure recordをfailure queueへ送信して`sourceAckReady`を確認するまでの保護再受信。永続化済みならguardは成功応答してDLQ messageを終端ACKする |
+| `uat-mirror-failure.fifo` | FIFO | permanent error、retry exhausted、blockedGroup | 14日。`MessageGroupId=resourceKey`、`MessageDeduplicationId=failureRecordId`、manualReplayStateを付けて手動再送 |
 
-failure queueからの再送先は`uat-mirror.fifo`に限定し、任意queueへの送信を禁止する。再送はoperator承認、同一Groupの後続保留/依存確認、再送ごとの新しいdeduplication ID、低速実行、監査記録を必須とする。1メッセージあたりのmanual replayは最大3回、Groupの再開ラウンドも最大3回とし、超過時は再送を停止してエスカレーションする。SQSの5分dedupで消える可能性があるため、送信APIの成功だけで業務再送完了とは扱わず、UAT DB結果を確認する。
+failure queueをmain queueへ再投入しない。manual replayはmain ESMをDisabled・in-flight=0にしたまま、operatorがfailure recordを`READY`へ条件付き更新し、failureRecordIdとattemptIdだけを指定してLambda②の専用aliasを同期Invokeする。Lambda②はDynamoDBからmasked envelopeを取得し、GroupがBLOCKED、対象sequenceが`lastCompletedSequence+1`、UATの既存versionがsequence-1または同一Idempotency-Keyの完了versionであることを確認してから、同じIdempotency-KeyでUATへ直接再送する。通常のLambda② consumerはBLOCKED Groupを処理しない。manual replayだけがDDBの`READY`・failureRecordId・sequence・attemptIdの条件付きleaseを満たす1件を処理し、後続sequenceはmain ESM停止中のqueue内に保持する。UAT応答と版数を確認後、Lambda②はsequenceをCOMPLETEにするがGroupはBLOCKEDのままにする。operatorはUAT結果・監査記録を確認してGroupを条件付き解除し、その後main ESMを再開する。失敗・結果不明時はGroupを解除せず、同じrecordに最大3回、Group再開round最大3回までを許可する。超過時は停止・エスカレーションし、UATデータの手動修復は別承認とする。
 
 ## Failure record
 
-failure queueには同じmasked requestに、`failureType`、`httpStatus`、`httpAttemptCount`、`sqsReceiveCount`、`firstSeenAt`、`lastSeenAt`、`manualReplayState`、`blockedGroup`を追加する。`blockedGroup=true`の場合は先行メッセージの解決までUAT呼出しを行わない。再送は承認付き、対象Groupの依存関係確認、低速実行、結果確認を必須とする。
+failure queueのFIFO属性は`MessageGroupId=resourceKey`、`MessageDeduplicationId=failureRecordId`とする。resourceKeyがないglobal failureは固定のopaque group keyへ隔離し、業務APIへ再送しない。failureRecordIdはopaque `requestId`と同一値にする。Failure queue messageはLambda②による自動再配信を受けず、manual replayは承認されたoperatorのdirect Invoke経路だけで行う。
+
+failure queue messageには同じmasked requestと`failureRecordId`、`failureType`、`httpStatus`、`httpAttemptCount`、`sqsReceiveCount`、`firstSeenAt`、`lastSeenAt`、`manualReplayState`、`blockedGroup`を含める。`failureDeliveryState`の正本はMirrorFailureRecordsの属性であり、SQS message bodyには含めない。状態遷移は`pending -> sent -> sourceAckReady`とする。`sourceAckReady`はアプリケーションが元メッセージの成功応答を返せる状態を意味し、SQSが実際に削除したことをアプリケーションが観測した状態ではない。SendMessage後に台帳更新前のクラッシュが起きるとfailure queueに重複messageが生じ得るため、operatorは`failureRecordId`を使う条件付きclaimとmanualReplayStateで再実行を一度だけ許可する。SQS FIFOの5分dedupは補助策でありexactly-once保証ではない。`blockedGroup=true`の場合はmanual replay以外のUAT呼出しを行わない。DLQ guardはmain ESMをDisabledへ更新し、MirrorGroupBlocksの`BLOCKED_RECORDED`とMirrorFailureRecordsの`sourceAckReady`を確認した場合だけDLQ messageを成功応答する。確認できない場合はfailed itemとして保持する。DLQ guardがmain ESMをDisabledへ更新できない場合はmanual replayを禁止し、UAT ALB拒否へエスカレーションする。

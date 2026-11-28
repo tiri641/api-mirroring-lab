@@ -1,5 +1,7 @@
 # PR #1 レビュー記録
 
+> この文書の「初回」「二次」所見とその対応は履歴である。現在の設計と異なる記述（Private Endpoint Health Check方式、費用のplaceholder等）は当時の記録であり、現行仕様の根拠にはしない。最終同一差分レビューを文書末尾に追加し、現行diffと分けて扱う。
+
 ## 対象
 
 - PR: [Phase 0：非同期APIミラーリング基盤の設計・実現可能性調査](https://github.com/tiri641/api-mirroring-lab/pull/1)

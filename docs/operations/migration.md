@@ -16,7 +16,7 @@
 
 ## 切り戻し
 
-1. UAT Event Source Mappingの停止を要求し、60秒以内に`Disabled`、Lambda② `ConcurrentExecutions=0`、in-flight=0を確認して処理を保全。確認できなければUAT ALB拒否/token revokeを適用する。
+1. UAT Event Source Mappingの停止を要求し、`Disabled`、Lambda② `ConcurrentExecutions=0`、in-flight=0を確認して処理を保全する。ESM状態は1秒間隔・最大30秒で確認する。要求後60秒以内のquiesceは保証せず、確認できなければUAT ALB拒否/token revokeを適用する。
 2. AppConfig `sqsEnqueueEnabled=false`、`uatForwardingEnabled=false`を反映し、SQSのin-flight/visible/DLQを確認して未処理メッセージを保全。
 3. Route 53 Primaryを無効化し、Secondary Prod ALBへ切替え、名前解決と新規TCPで確認。
 4. Primary中継のLambda/API Gatewayを調査する。Service Aのコード変更は行わない。

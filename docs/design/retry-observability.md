@@ -1,68 +1,82 @@
 # リトライ・監視・運用メトリクス設計
 
-## 1. エラー分類
+## 1. HTTP再試行と隔離
 
-| 分類 | 例 | Lambda②の動作 |
-|---|---|---|
-| Permanent | 400, 401, 403, 404, schema/auth failure | failure queueへ隔離し、元メッセージは成功ACK |
-| Transient | 429, 500, 502, 503, 504, network timeout | 初回含む最大4 HTTP試行、指数backoff+jitter。SQS再配信は試行数を増やさない |
-| Unknown | DNS/接続断、非標準応答 | 安全側でtransient、4試行後に`failureType=unknown`としてfailure queueへ隔離。failure queue送信確認後だけACKし、UAT業務結果不明としてmanual replayを要求 |
-| Duplicate | UAT DBの既存Idempotency Key | business effectなしで成功ACK、Info metric |
-
-status、retry可否、最大HTTP試行、ACK先、failureTypeを次の表で固定する。`5xx`は再試行対象を明示した4種類だけとし、501/505を含むその他の5xxはPermanentとする。
-
-| HTTP/結果 | Retry | 最大HTTP試行 | ACK/保全先 | failureType |
+| HTTP/結果 | Retry | HTTP試行上限（初回込み） | 終端処理 | failureType |
 |---|---:|---:|---|---|
-| 2xx | No | 1 | 成功ACK | `success` |
-| 3xx | No（redirect追随なし） | 1 | failure queue後ACK | `redirect` |
-| 400/401/403/404/412/415/422 | No | 1 | failure queue後ACK | `permanentHttp` |
-| 408/425/429/500/502/503/504 | Yes | 4 | 成功ACKまたはexhaust後failure queue | `transientHttp` |
-| 409（同一key・同一hash） | No | 1 | DuplicateとしてACK | `duplicate` |
-| 409（hash不一致） | No | 1 | failure queue後ACK | `idempotencyConflict` |
-| その他4xx/5xx（501/505を含む） | No | 1 | failure queue後ACK | `unsupportedHttp` |
-| TLS/hostname/schema/config failure | No | 1 | failure queue後ACK | `securityOrConfig` |
-| DNS/接続断、非標準応答 | Yes（safe transient） | 4 | unknown failure queue後ACK | `unknown` |
+| 2xx | なし | 1 | status/version検証後にsequence COMPLETE、元messageを成功ACK | `success` |
+| 2xx + `Idempotency-Replayed: true` | なし | 1 | 同一hash/status/ETag versionを検証してCOMPLETE、ACK | `duplicate` |
+| 3xx | なし | 1 | redirect追随せずfailure queueへ隔離後ACK | `redirect` |
+| 400/401/403/404/412/415/422 | なし | 1 | failure queueへ隔離後ACK | `permanentHttp` |
+| 408/425/429/500/502/503/504 | あり | 4 | 成功ACK、または枯渇後failure queueへ隔離してACK | `transientHttp` |
+| 409（同一Idempotency-Keyで異なるrequest hash） | なし | 1 | failure queueへ隔離後ACK、Groupをblock | `idempotencyConflict` |
+| その他4xx/5xx（501/505含む） | なし | 1 | failure queueへ隔離後ACK | `unsupportedHttp` |
+| TLS/hostname/schema/config failure | なし | 1 | failure queueへ隔離後ACK | `securityOrConfig` |
+| DNS/接続断/HTTP結果不明 | あり | 4 | unknownとしてfailure queueへ隔離後ACK、業務結果の手動確認 | `unknown` |
 
-TLS証明書検証失敗、hostname不一致、schema/config失敗はTransient retryせず隔離する。AWS SDKの内部retryは`maxAttempts=1`に固定し、HTTP retry・SQS receive・manual replayを別カウンタで記録する。
+5xxは500/502/503/504だけを再試行する。HTTP retryはLambda②内だけで行い、AWS SDK retryは`maxAttempts=1`、SQS redeliveryはHTTP試行数へ加算しない。HTTP attempt、SQS `ApproximateReceiveCount`、manual replay attemptは独立して記録する。指数backoff例は100/200/400msにjitterを加え、backoff上限は1秒とする。UAT connect timeout 1秒、read timeout 5秒、Lambda② overall deadline 27秒、failure queue send timeout 1秒、Lambda② timeout 30秒。残りdeadlineでHTTP試行とfailure record送信が完了しない場合は新しいHTTP試行を始めない。
 
-HTTP試行回数、SQS ApproximateReceiveCount、manual replay countは別フィールドで記録する。Lambda②内で4回試行後、failure queueへのSendMessageが確認できたときだけ元メッセージをACKする。Unknownも同じ境界で、failure queue送信成功後はACKして再実行を止めるが、`unknown`として業務結果の再確認を必須にする。順序保証routeでfailureを確定した場合は、先に`MirrorGroupBlocks`へ条件付き保存し、保存とfailure queue送信の双方が確認できたときだけACKする。blocked中の後続はUATへ送らず、`blockedGroup`としてfailure queueへ保全する。failure queue送信またはblock状態保存が不明/失敗なら例外を返し、元メッセージをSQS/DLQ側へ残す。
+UnknownはUATが処理済みの可能性がある。送信結果不明を自動で業務再試行せず、同じIdempotency-Keyで結果照会/手動再送する。`Idempotency-Replayed: true`と期待versionが一致した場合だけ完了として回復する。
 
-backoffは例として100ms、200ms、400msにjitterを加える。UAT APIのconnect timeoutは1秒、read timeoutは5秒、Lambda②のoverall deadlineは27秒、failure queue送信timeoutは1秒、Lambda② timeoutは30秒とする。4回の試行、backoff、failure queue送信を合計27秒以内に収め、残り時間がない場合は新しいHTTP試行を開始しない。UAT API timeout 1秒/5秒/10秒/25秒を試験する。30秒はAPI Gateway同期の設計制約に近いため、非同期側で試験する。
+### Failure record状態
 
-## 2. SQS設定案
+`MirrorFailureRecords.failureDeliveryState`を正本とし、`pending -> sent -> sourceAckReady`とする。`pending`はmasked envelope永続化済み、`sent`はfailure queueへのSendMessage成功応答と台帳保存済み、`sourceAckReady`は元SQS messageに成功応答を返せる状態であり、SQSから実削除されたことを意味しない。`failureRecordId`はopaque HMAC requestIdと同じ値で、failure queueの`MessageDeduplicationId`と台帳keyに使う。再受信時は`pending`なら同じIDで再送、`sent`なら再送せず`sourceAckReady`へ進み、`sourceAckReady`なら元messageを成功ACKする。送信後・台帳更新前のクラッシュではfailure queueの重複messageがあり得るため、manual replayは`failureRecordId`の条件付きclaimで一度だけ実行する。SQS FIFOの5分dedup期間はexactly-once保証ではない。
 
-- FIFO queue、content based deduplicationは使わず、`MessageDeduplicationId=requestId`を明示。手動再送時は再送ごとの新しいdeduplication IDを使い、元のrequestId/idempotencyKeyを監査属性へ残す。
-- MessageGroupIdはマスク済みresource key。
-- Batch size 1を初期値にし、順序と失敗境界を明確化。必要なら同一groupを含むbatchのpartial failureをテストする。
-- Lambda②のtimeoutは30秒、UAT HTTPはconnect 1秒/read 5秒、全体deadlineは27秒とする。HTTPは初回を含む最大4試行、backoff上限を1秒とし、failure queue送信を含めてdeadlineを超えない。
-- SQSのVisibility timeoutは180秒（Lambda② timeoutの6倍以上）、Message retentionは14日、予期しないhandler失敗のredrive `maxReceiveCount`は2とする。これはHTTP retryではなく、stale lease guardがESMを止めるまで同一FIFO Groupの後続をロックする保護再受信である。業務的なHTTP retryはLambda②内の4試行だけに限定し、SQS再配信による試行の乗算を防ぐ。Lambda②はUAT I/O前にGroup processing leaseを取得し、timeout/error時は15秒周期のLambda③ stale lease guardがGSIをQueryして45秒lease超過をblocked化し、対象ESMを30秒以内にDisabledにする。guardは`groupId + leaseId + fenceToken`の条件付き更新で重複実行を安全に無視する。SQS受信回数とHTTP試行回数は別々に記録する。
-- MaximumConcurrencyとReservedConcurrencyでUATを保護する。RPSの厳密な上限ではないため、UAT処理時間とqueue ageを併せて調整する。
-- `uat-mirror.fifo`、`uat-mirror-failure.fifo`、`uat-mirror-dlq.fifo`の名称・責務・ACK条件は[SQSメッセージ仕様](sqs-message.md)で固定する。失敗メッセージqueueは、永久失敗・retry exhaustedを手動再送用に保存し、SQS redriveのDLQは想定外handler失敗を隔離する。メインqueueの最古メッセージが保持期間の80%（11.2日）を超えたらWarning、90%（12.6日）またはdrain ETAが残存期間を超えたらCriticalとし、保全・再送・承認のRunbookへ遷移する。
+順序保証routeではfailure確定前にGroupを条件付きblockする。failure recordの保存、failure queue送信、`sourceAckReady`のいずれかが失敗/不明ならsource messageをACKしない。DLQ guardも`BLOCKED_RECORDED`と`sourceAckReady`を確認するまでDLQ sourceをACKしない。
 
-## 3. ログ
+## 2. SQS・Lambda Event Source Mapping
 
-JSON fields: `timestamp`, `level`, `correlationId`, `requestId`, `stage`, `environment`, `method`, `routeTemplate`, `statusCode`, `durationMs`, `retryCount`, `sqsReceiveCount`, `errorType`, `maskingPolicyVersion`。
+- Main/failure/DLQはFIFO、content-based deduplication無効、batch size 1。Mainの`MessageDeduplicationId`はHMAC済みIdempotency-Key、`MessageGroupId`はHMAC済みresource key。手動再送は新しいopaque deduplication IDを使うが、業務Idempotency-Keyは変えない。
+- Visibility timeout 180秒、message retention 14日、redrive `maxReceiveCount=2`。HTTP試行回数とは別の保護再受信であり、SQS receive countが2になった理由をguardへ渡す。
+- Lambda② timeout 30秒、Event Source Mapping `MaximumConcurrency=2`、ReservedConcurrency=2、UAT ECS 1 task、DB pool上限2。これは同時実行数制限であり厳密RPS制限ではない。異なるresource groupだけを並列処理する。
+- DLQ guard用Lambda③ Event Source Mapping `MaximumConcurrency=1`、Lambda③ ReservedConcurrency=2、timeout 90秒。残る実行枠で1分Scheduler probeを処理する。既存Lambda②のHTTP処理は最大30秒で終わる設計とする。
+- DLQ guardは最初にmain ESMをdisableし、`GetEventSourceMapping`でDisabledを確認する。続いてLambda②実行とGroup processing leaseが終了するまでquiesceし、その後DynamoDBの強整合状態を判定する。`ENQUEUED/PROCESSING`は`BLOCKING -> BLOCKED_RECORDED`へ進める。すでに`COMPLETE`ならUATを再呼出しせず完了versionを保持してGroupをblocked隔離する。矛盾状態、台帳読取失敗、quiesce失敗ではsourceをACKしない。masked failure recordを保存し、failure queue送信と`sourceAckReady`を確認した場合だけDLQ messageを終端ACKする。
+- AppConfig invalid時、Lambda②はUAT I/Oを行わずmain ESMのdisableを要求してbatch itemをfailedとして返す。Lambda③ guard/watchdogがDisabled状態を最大30秒確認する。Disabledを確認できない、guardが失敗、またはin-flight処理を終了できない場合はCritical通知し、operatorがUAT ALB ingressを拒否する。自動停止成功とは扱わない。
+- Stale processing leaseはcontrol rowの`GSI1PK=lease#00..15`, `GSI1SK=leaseUntilEpochMs`をLambda③が16 shard Queryで探索する。GSIは候補検索だけに使い、base row強整合Getと条件付き更新で期限/stateを再確認する。Schedulerが1分精度のため、stale lease停止時間に60秒保証を置かず実測する。
+- `uat-mirror.fifo`、`uat-mirror-failure.fifo`、`uat-mirror-dlq.fifo`の用途/本文/ACKは[SQS message契約](sqs-message.md)で定義する。failure queueはoperator専用で自動consumerを置かない。再送はfailure recordからLambda②専用aliasをdirect Invokeし、成功後にoperatorがfailure queue sourceをDeleteMessageする。main FIFOへの再投入はしない。
 
-出力禁止: 生body、response body、Authorization、Cookie、DB password、HMAC key、PIIを含むURL/ID。Correlation IDはログだけに使い、CloudWatch metric dimensionには使わない。ログ保持はハンズオン7日、運用想定30日。
+Queue retentionの80%（11.2日）をWarning、90%（12.6日）またはqueue固有のdrain ETAが残存期間を超える場合をCriticalとする。Main queue、DLQ、failure queueのdrain ETAは別々に計算する。Main queue rateは、通常成功ACKとfailure queueへの確実な隔離後に元Main messageをACKした数を、source messageあたり一度だけ数える。Failure queue rateはoperatorが再送を完了してfailure sourceを削除した数だけを数える。failure queueへのSendMessage成功をMainとfailure queueの双方の処理rateへ加算して二重計上しない。ESM Disabled、Concurrency=0、または該当queue固有rate=0ならETAは無限大と扱う。
 
-## 4. メトリクス/アラーム
+## 3. ログ・Correlation ID
 
-Namespace `ApiMirroring`、dimensionは`Environment`, `Route`, `ErrorType`など低カーディナリティに限定する。
+JSON fields: `timestamp`, `level`, `correlationId`, `requestId`, `stage`, `environment`, `method`, `routeTemplate`, `statusCode`, `durationMs`, `retryCount`, `sqsReceiveCount`, `errorType`, `maskingPolicyVersion`, `ingressPath`。
 
-| 重要度 | 条件 | 初期アラーム案 |
-|---|---|---|
-| Critical | Prod API連携停止、failover失敗、PII漏えい、メインqueue保持期限リスク | 1〜2 datapoints、欠測はbreaching、SNS即時。`prodAccepted-sqsSent`は5分間連続かつ100件以上、または比率1%超をCritical候補とする |
-| Warning | p95劣化、DLQ>=1、failure queue>=1、queue age>=60s、mask失敗、throttle | 5分継続。p95はSampleCount>=10、サンプル不足はNoDataとして別通知 |
-| Info | failover/failback、retry成功、重複、mirror停止/再開 | Dashboard/通知は抑制可能 |
+Service Aは各論理操作で必須UUID v4 `X-Request-ID`を生成し、HTTP retryで再利用する。これをCorrelation IDとしてRelay/Prod Service B/UAT処理のログに渡す。Prod Service Bは60秒HMAC `X-Relay-Assertion`が有効なら`ingressPath=relay`、headerがなければ`direct`と記録し、Failover時もCorrelation IDで追跡できる。UAT Lambda②は同じCorrelation IDを保持する。`requestId`はDynamoDB/failure record向けopaque HMAC値として別に保持する。
 
-監視対象はAPI Gateway 5XX/Latency/IntegrationLatency、Lambda Errors/Duration/Throttles/Concurrency、ALB HealthyHostCount/target 5XX/response time、RDS CPU/Connections/FreeableMemory/FreeStorage、SQS visible/not-visible/oldest age、failure queue、DLQ、UAT success/failure/latency/retry/duplicate、`prodAccepted - sqsSent`差分、blocked Group数/最古blocked時刻/blocked継続時間である。custom metricはEMF Logsから生成し、standard resolution、最大30 series、Logs Insights検索1GiB/月、Dashboard 1個を初期見積条件とする。メインqueue、failure queue、DLQの3キューすべてで、`ApproximateNumberOfMessagesVisible > 0`を条件に保持期限80%をWarning、90%またはdrain ETAが残り保持時間を超える場合をCriticalとする。Age alarmはEvaluationPeriods=3、DatapointsToAlarm=2、TreatMissingData=notBreachingとし、visible message alarmとのComposite Alarmで空queueの誤報を防ぐ。UAT連携p95は5分窓、EvaluationPeriods=3、DatapointsToAlarm=2、SampleCount<10はNoDataとして通知しない。drain ETAの`effectiveDrainRate`は過去15分のmain queueからの成功ACK数とfailure queue送信成功ACK数の合計を分/換算した値とし、`(visibleMessageCount + notVisibleMessageCount) / effectiveDrainRate`で計算する。ESM Disabled、実効Concurrency=0、またはeffectiveDrainRate=0ならinfiniteとし、remaining retentionを超えた場合をCriticalにする。blocked Groupは`blockedGroupCount >= 1`を1分窓2/2でWarning、5件以上または最古blockedが5分超でCritical、owner=platform-oncallへ通知する。Critical時は新規enqueue停止、ESM停止、queue保全、owner通知、manual replay承認へ遷移する。`queueName`を低カーディナリティdimensionにし、SQS送信のhard deadline超過、ESM/flag不一致、AppConfig invalidも監視する。AppConfig invalidはLambda②が1秒以内に対象ESMのUpdateEventSourceMappingを2回まで試行し、30秒以内にDisabledを確認する。確認できない場合はLambda③ guardへEventBridge通知し、guard失敗またはESMがEnabledのままならCriticalとしてUAT ALB拒否を適用する。各Critical alarmには`owner=platform-oncall`、15分ack、30分escalation、Runbook actionを紐付ける。failure recordは`sourceMessageId`/`requestId`から決定する`failureRecordId`を持ち、DynamoDBの`failureDeliveryState=pending|sent`を条件付き更新する。同じIDでfailure queue送信を再試行し、`sent`確認後だけ元メッセージをACKする。
+出力禁止: 生body/response、Authorization、Cookie、DB password、HMAC key/hash、PIIを含むURL/ID、`X-Relay-Assertion`全文。Assertionは検証結果と`ingressPath`だけを記録する。Correlation IDをCloudWatch metric dimensionに使わない。保持7日（lab）/30日（運用想定）。
+
+## 4. メトリクス・アラーム
+
+Namespace `ApiMirroring`。Dimensionは`Environment`, `Route`, `QueueName`, `ErrorType`の有限値に限定し、Correlation IDやrequestIdを入れない。custom metricはEMF standard resolution、初期上限30 series。低トラフィックp95はLatencyP95とLatencySampleCountを分け、5分窓10件未満は判定不能（NoData）として通知しない。
+
+| Signal | 初期条件 | 評価 | TreatMissingData | 重要度/動作 |
+|---|---|---|---|---|
+| `RelayPrimaryProbe` / `ProdDirectProbe` | 1分ごと成功=1、失敗=0。Alarm threshold `<1` | 60秒、1/1 | breaching。Route 53 metric health check insufficient dataもUnhealthy | Primary/Secondary個別health、Route 53 Failover入力 |
+| PrimaryとSecondaryの両方不健康 | probe metricとALB target health | 1 datapoint | breaching | Critical。本番停止として扱いDNS切替だけで復旧としない |
+| Prod API 5xx/停止 | 5分継続、20 requests以上かつerror rate >5%、または認証付きprobe連続失敗 | 5分、3/2 | notBreaching。probe heartbeat欠測は別alarm | Critical。Route 53 health transitionと合わせる |
+| PII leak detector `PiiLeakDetected` | 1以上 | 1分、1/1 | notBreaching（event counter） | Critical。latch open、SNS即時、queue/UAT遮断 |
+| DLQ visible count | 1以上 | 1分、1/1 | notBreaching | Warning + guard自動処理。guard失敗はCritical |
+| Main/failure/DLQ oldest age | 60秒超かつ該当queue visible>0 | 1分、3期間中2 | notBreaching。visible alarmとのComposite | Warning。保持期限リスクはCritical |
+| UAT completion latency p95 | 5分窓p95>5秒、SampleCount>=10 | 5分、3期間中2 | notBreaching。SampleCount不足はNoData | Warning |
+| Masking failure | 1以上 | 5分、1/1 | notBreaching | Warning。既知PII残存とは分離し、PII leakはCritical |
+| Lambda throttles / AppConfig invalid / ESM desired-state mismatch | 2連続probeまたは5分の継続条件 | 原則1分2/2 | notBreaching。Scheduler heartbeat欠測はbreaching | Warning、UAT ESM停止不成立はCritical |
+| Scheduler/Lambda③ probe heartbeat | 2分間dataなし、またはhealth-checker failure queue 1件以上 | 1分、2/2 heartbeat欠測 / queue 1件 | breaching（queue countは1/1） | Critical。Route 53自動切替は保証せず、health path復旧Runbookへ |
+| intentional mirroring stop | AppConfig desired stateが明示停止 | 状態metric | notBreaching | Info。通常のp95/queue Warningだけ抑制しCriticalは抑制しない |
+
+Alarmのmissing-data条件は上表に従い個別指定する。エラーevent countやPII leak counterは欠測をエラーとして扱わない。Failover probeとscheduler heartbeatは欠測を不健全として扱う。queue ageはvisible-count alarmと組み合わせ、空queueの欠測を滞留と誤認しない。
+
+他の監視対象: API Gateway 5XX/Latency/IntegrationLatency、Lambda①/②/③ Errors/Duration/Throttles/ConcurrentExecutions、ALB HealthyHostCount/target 5XX/TargetResponseTime、RDS CPU/Connections/FreeableMemory/FreeStorage、SQS visible/not-visible/oldest age、mask success/failure、SQS send success/failure、mirror対象外/停止件数、UAT success/failure/latency/retry/duplicate、blocked Group count/oldest time、`prodAccepted - sqsSent` Correlation ID欠損集合。
+
+`prodAccepted-sqsSent`差分は単独の件数だけで確定しない。5分窓かつ100件以上または1%超をWarning候補とし、Correlation IDの`prodAccepted`, `sqsSent`, `uatReceived`, `uatOutcome`, `failureType`, `intentionalStop`, `failover direct`イベントで原因を区別する。Metric dimensionは低カーディナリティとし、個別追跡はLogs Insightsを使う。
+
+CloudWatch alarm ownerは`platform-oncall`、Criticalのack目標15分/escalation30分、SNSとRunbook actionを紐付ける。DashboardはProd同期、Relay gate、UAT queue、DLQ/failure、Failover probeを分ける。
 
 ## 5. CloudWatch Logs Insights例
 
 ```text
-fields @timestamp, level, stage, environment, routeTemplate, errorType, durationMs
-| filter correlationId = "<検証時に指定したID>"
+fields @timestamp, level, stage, environment, routeTemplate, errorType, durationMs, ingressPath
+| filter correlationId = "<検証時に指定したUUID>"
 | sort @timestamp asc
 ```
 
-本文検索を前提にしない。Correlation IDごとの欠損判定は、Relay accepted、SQS sent、UAT received、UAT outcomeのイベント集合で行う。
+本文検索を前提にしない。Correlation IDごとの欠損判定は、Relay/Direct Prod accepted、SQS sent、UAT received/outcome、failure record、intentional stopのイベント集合で行う。

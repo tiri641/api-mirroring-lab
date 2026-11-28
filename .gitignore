@@ -2,6 +2,10 @@
 .env
 .env.*
 !.env.example
+.envrc
+.secrets/
+*.secrets
+*.tfvars
 *.pem
 *.key
 *.p12

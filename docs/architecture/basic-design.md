@@ -2,16 +2,16 @@
 
 ## 0. 今回のAWS検証プロファイル
 
-完全なシングルAZは採用しない。Application Load Balancerは異なる2つのAZのサブネットを必要とするためである。今回は、ALBの空AZによる障害・503リスクを避けるため、各AZへ最小1タスクを置く「ALB制約対応の低コスト構成」とする。
+検証環境はsingle-AZ・single-task構成とする。Application Load Balancerのsubnetだけは異なる2 AZを必要とするため2 AZへ配置し、Service A/Prod/UATの各ECS serviceは同一の選択AZに1 taskずつ置く。ALBのcross-zone load balancingで片方のAZにだけあるtargetへ転送できるが、AWS推奨の各enabled AZにhealthy targetを置く状態ではなく、選択AZの障害時は全体停止する。
 
 - 各VPCにAZ-a/AZ-bのサブネットを用意する。
 - 各Internal ALBを2AZへ配置する。
-- 各ECSサービスは1タスク/AZ（合計2タスク）とする。
+- Service A、Prod、UATの各ECS serviceは選択AZに1 task（合計3 task）とする。
 - RDSは2AZのDB subnet groupを使用するが、DBインスタンスはSingle-AZとする。
 - Interface Endpointは1AZ配置とし、AZ障害時のAWS API到達性は保証しない。
 - RDS Multi-AZ、Endpointの2AZ冗長化、Private CA、NAT Gatewayは今回の検証プロファイルに含めない。
 
-この構成はALBの作成・疎通確認を可能にする最小構成であり、RDSとInterface Endpointが冗長化されていないため、可用性要件AV-001を満たす本番構成ではない。RTOの合否はHA検証プロファイルでのみ判定し、この構成の実測値には`profile=lab-constrained`を付ける。
+この構成はsingle-AZの検証用最小構成であり、ALB以外の処理層は1 AZ、ECSは各service 1 taskのため、可用性要件AV-001を満たす本番構成ではない。TC-002ではhealth-check pathを保ったRelay Lambda/API統合のservice-level failureに限りRTOを記録する。AZ全停止を含むHA達成判定は独立したHA profileで行い、この構成の測定結果には`profile=lab-constrained`と障害範囲を付ける。
 
 ## 1. 推奨構成
 
@@ -30,7 +30,7 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 
 ### 1.2 フェイルオーバー
 
-同じ `api.example.internal` のSecondary Aliasは本番Internal ALBを指す。中継基盤だけが不健全と判定された場合、DNSは本番ALBへ解決され、サービスAのコード変更なしに既存のAPI契約と本番Bearer Tokenで直接接続できる。Service Bはプロキシ経由・直接ALB経由の両方でBearer認証を必須とし、直接経路が認証gateを迂回しないようにする。本番自体が停止している場合はSecondaryも不健全となり、切替だけでは復旧しない。
+同じ `api.example.internal` のSecondary Aliasは本番Internal ALBを指す。中継Primaryが不健全かつProd Secondaryが健康な場合、DNSは本番ALBへ解決され、サービスAのコード変更なしに既存のAPI契約と本番Bearer Tokenで直接接続できる。Service Bはプロキシ経由・直接ALB経由の両方でBearer認証を必須とし、直接経路が認証gateを迂回しないようにする。本番自体が停止している場合はSecondaryも不健全となり、切替だけでは復旧しない。Lambda③/Common VPC/metric経路が停止すると両metricが欠測するため自動でSecondaryを選べる保証はなく、Critical alarmとhealth path復旧Runbookを使う。AZ全停止に対する自動切替はこのsingle-AZ compute profileの保証外である。
 
 ## 2. コンポーネント責務
 
@@ -41,7 +41,11 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 | Lambda① | auth gate、prod同期転送、mask、AppConfig判定、SQS送信、構造化ログ | 本番応答を優先。mask/SQS失敗はUATだけ欠損 |
 | SQS FIFO | UATバッファ、MessageGroup単位の順序、DLQ | UAT障害時も本番から隔離 |
 | Lambda② | UAT認証付与、HTTP分類/再試行、failure queue、メトリクス | 永久失敗を隔離。重複はDBで吸収 |
-| Lambda③ | Primary/Secondary個別probe、メトリクス、Lambda②異常時の対象ESM guard | probe障害はDNS切替と混同しない。guardは対象ESM ARNだけをDisabledにする |
+| Lambda③ | Primary/Secondary個別probe、メトリクス、Lambda②異常時の対象ESM guard | probe/control-path障害時は両metric欠測でSecondary選択を保証できない。guardは対象ESM ARNだけをDisabledにする |
+| Health-check failure queue | Scheduler delivery/Lambda③ execution failureの非PII eventを受けるStandard queue | 1件以上でCritical通知。自動DNS切替の代わりとは扱わない |
+| EventBridge Scheduler | 1分ごとのLambda③ probe起動。delivery retryなし、event age 60秒 | failure queueとheartbeat alarmで起動/実行失敗を可視化 |
+| MirrorCircuitState | route単位のSQS enqueue circuit breakerと、キャッシュなしで読むGlobal PII emergency latchをDynamoDBで共有 | 状態ストア取得/更新失敗はfail-closedでSQS登録を止め、Prod応答を継続 |
+| MirrorFailureRecords | SQS送信失敗・DLQ guard時のマスキング済み再送envelope、HMAC requestId由来failureRecordId、failureDeliveryStateを14日保持 | raw PIIは保存せず、`sourceAckReady`とESM Disabledを確認してからsource/DLQを終端ACK |
 | Service B | 本番/UAT共通CRUD、認証、業務処理 | UAT障害はSQSへ滞留/隔離 |
 | RDS | 環境別に業務データとidempotencyを保持 | 共有禁止、公開禁止 |
 | AppConfig | routeごとのmirroring policyと運用flag | 取得/検証失敗はUAT転送停止 |
@@ -65,14 +69,17 @@ sequenceDiagram
     A->>APIGW: HTTP API + Prod Bearer + Idempotency-Key
     APIGW->>R: Lambda proxy event
     R->>R: auth gate / correlation ID
-    R->>P: same method/path/query/body + Prod auth
-    P-->>R: production response
-    alt Prod 401/403
-        R->>R: mirror禁止理由を記録
-    else 認証済み業務結果
-        R->>R: AppConfig route判定
-        R->>R: allowlist mask/HMAC
-        R->>Q: masked message + group/dedup IDs
+    par Prod同期処理
+        R->>P: same method/path/query/body + Prod auth
+        P-->>R: production response
+    and ミラー準備（結果を待ち合わせる）
+        R->>R: AppConfig route判定 + allowlist mask/HMAC
+    end
+    alt Prod 401/403またはProd失敗
+        R->>R: ミラー準備結果を破棄し理由を記録
+    else Prod 2xx + 有効なETag
+        R->>R: sequence / Group / Idempotencyを照合
+        R->>Q: masked messageをhard deadline内に送信
     end
     R-->>APIGW: production response only
     APIGW-->>A: production response only
@@ -82,11 +89,11 @@ sequenceDiagram
     U-->>F: status/result
 ```
 
-Lambda①は本番応答・マスキング・SQS送信の全ての結果を確定させてからレスポンスを返す。レスポンス後のfire-and-forgetは使わない。SQS送信はp95増加300ms目標を守るため、通常hard deadlineを250msに設定して打ち切り、失敗理由をメトリクス/ログへ記録する。SQS送信が5回/60秒連続で失敗した場合はLambda①のmirror enqueue circuit breakerを30秒Openにし、その間はSQSへ接続せず`mirrorCircuitOpen`として本番応答を優先する。Prod成功後のSQS欠損はOutboxを対象外とするためベストエフォートであり、`prodAccepted`と`sqsSent`の差分をCorrelation IDで検知する。250msは性能試験で再評価するが、超過時に本番応答を待たせる実装は禁止する。
+Lambda①は認証後にProd同期HTTP、AppConfigの検証済みcache参照、mask準備を並行する。mirror準備は100ms deadlineを超えたらその要求のUAT連携を諦め、開始済みSDK requestをabortしてsettleまで待つ。Prodが2xxと有効ETagを返した場合だけ、Global PII emergency latchをキャッシュなし強整合Getで読み、sequenceを確定してSQSへ送る。gate read、状態更新、SendMessage、ENQUEUED確定を250ms absolute deadlineに含める。各AWS SDK clientは`maxAttempts=1`、network timeout/AbortSignalを設定し、処理結果を確定してから応答する。Prod 401/403/その他の失敗時はmirror準備結果を破棄しSQSへ送らない。未完了Promiseをhandler終了後へ残さない。SQS送信結果が不明、gate読取失敗、deadline超過ではUAT登録をfail-closedにして本番レスポンスを継続し、`SEND_PENDING`をconsumerがUATへ送らない。PII leakage pre-send verifierがraw保護値の残存を検出した場合はpayloadを送らず、`PiiLeakDetected`のみをEMFへ出し、Global latchをOpenにする。SQS送信が5回/60秒連続で失敗した場合はDynamoDBの`MirrorCircuitState`（PK=`route#<routeTemplate>`、Global行はPK=`GLOBAL`/SK=`CONTROL`）を条件付き更新して共有circuit breakerを30秒Openにする。状態ストアGet/Update失敗もSQSを停止しProd応答を継続する。cooldown後のHalf-Openは1実行だけを条件付き許可し、3回連続成功でClosed、失敗で再Openする。Global emergency latchはAppConfig cacheと別の強制拒否であり、operatorは二次措置としてmain queue policyのLambda① SendMessageをDenyし、UAT ALB ingressを拒否する。Prod成功後のSQS欠損はOutbox対象外のためbest-effortとし、Correlation ID単位で差分を可視化する。
 
 ### 同期処理のtimeout budget
 
-Lambda①はAPI Gateway統合8秒に対して7秒で強制終了し、Lambdaの残時間を使い切らない。目標予算は、Prod接続3秒、AppConfigのキャッシュ参照200ms、マスキング300ms、SQS送信250ms、レスポンス余裕500msとする。Lambda①/②は各コンテナ実行環境のモジュールキャッシュにAppConfig Data Planeのconfiguration tokenと検証済み設定を保持し、通常TTLを30秒、最大stalenessを60秒とする。cold startまたはsession失効時に`StartConfigurationSession`を1回だけ呼び、以後は`NextPollConfigurationToken`を使って`GetLatestConfiguration`を呼び、応答の`NextPollConfigurationToken`と`NextPollIntervalInSeconds`を次回へ保存する。TTL更新はsingle-flight lockで直列化し、token期限切れ時は新sessionを確立する。取得/署名/schema/version/期限検証失敗時はfail-closedで、last-known-goodを実行へ使わない。設定の伝播時間はTTLとAppConfig deployment状態をログへ記録する。SQS送信がhard deadlineを超えた場合も本番応答を優先する。
+Lambda①はAPI Gateway統合8秒に対して7秒で強制終了し、Prod同期HTTP timeoutは5秒とする。AppConfig検証済みcache/masking準備は100ms deadline、Prod成功後のfresh Global latch readからSQS ENQUEUED確定は250ms absolute deadline内に行う。合計deadlineとAPI Gateway応答余裕は性能試験で確認し、timeout/cancel後のHTTP/SQS/DynamoDB処理がhandler終了後に残らないことを要求する。Lambda①/②は各実行環境のmodule cacheにAppConfig Data Plane configuration tokenと検証済み設定を保持し、通常poll間隔30秒、最大staleness 60秒とする。cold startまたはsession失効時に`StartConfigurationSession`を1回だけ呼び、以後は`NextPollConfigurationToken`を使って`GetLatestConfiguration`を呼び、応答のtokenと`NextPollIntervalInSeconds`を保存する。next pollはAWS指定間隔を短縮しない。cacheが60秒を超える場合はAppConfigValid=falseとしてfail-closedする。TTL更新はsingle-flight lockで直列化し、token期限切れ時はnew sessionを確立する。取得/署名/schema/version/期限検証失敗時はfail-closedでlast-known-goodを使わない。緊急PII latchはAppConfig cacheを経由せず、対象requestごとにDynamoDB強整合readを行う。
 
 ## 4. 障害系シーケンス
 
@@ -101,7 +108,7 @@ sequenceDiagram
     participant U as UAT B
 
     A->>DNS: resolve api.example.internal
-    DNS-->>A: Primary unhealthy -> Secondary Prod ALB
+    DNS-->>A: Primary unhealthy + Secondary healthy -> Prod ALB
     A->>P: direct prod request (same contract)
     P-->>A: prod response
     Note over Q,U: UAT mirroring may stop during failover
@@ -150,21 +157,26 @@ flowchart LR
       BU[Service B ECS UAT]
       DBU[(RDS UAT)]
     end
-    DNS[Route 53 Private Hosted Zone<br/>api.example.internal]
+    DNS[Route 53 Private Hosted Zone<br/>api.example.internal Primary/Secondary]
     RP[relay-primary.example.internal<br/>Primary health alias]
     PD[prod-direct.example.internal<br/>diagnostic alias]
-    HC[Route 53 Health Check Source<br/>HA profile: 3 AZ]
+    UD[uat-direct.example.internal<br/>UAT relay-only alias]
+    HC[Route 53 CloudWatch Metric Health Checks<br/>standard resolution / 1-of-1]
     SCH[EventBridge Scheduler]
+    HFQ[(Health-check failure queue<br/>Standard SQS)]
     SNS[SNS alerts]
     DLQ[(SQS DLQ)]
     FQ[(SQS failure queue)]
     GB[(MirrorGroupBlocks)]
+    MC[(MirrorCircuitState)]
+    MF[(MirrorFailureRecords)]
     Client[利用者] --> ALBA --> A
     A --> DNS
     DNS --> VPCE --> APIGW --> R
     RP --> VPCE
     DNS -.->|Secondary failover| ALBP
     PD --> ALBP
+    UD --> ALBU
     R -->|VPC Peering| ALBP --> BP --> DBP
     R --> Q --> F
     F -->|VPC Peering| ALBU --> BU --> DBU
@@ -172,14 +184,22 @@ flowchart LR
     F --> EP
     H -->|diagnostic probes| VPCE
     H -->|direct prod probe| ALBP
-    HC -->|HTTPS /readyz -> Prod /health| RP
+    HC -->|RelayPrimaryProbe + ProdDirectProbe| DNS
     APP -.-> R
     APP -.-> F
     Q -.-> DLQ
+    DLQ -->|failed item event / group block| H
     F -.-> FQ
     F -.-> GB
+    R -.-> MF
+    F -.-> MF
+    H -.-> GB
+    H -.-> MF
+    R -.-> MC
     SCH --> H
-    H -.-> SNS
+    SCH -.-> HFQ
+    H -.-> HFQ
+    CW[CloudWatch Alarms] --> SNS
 ```
 
 ## 7. ネットワーク構成図

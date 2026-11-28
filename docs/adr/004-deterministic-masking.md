@@ -10,4 +10,4 @@
 
 ## トレードオフ
 
-完全匿名化ではなく、低エントロピー値の相関リスクがある。出力は少なくとも128 bit（hex 32文字）を使い、`policyVersion|fieldPath|normalizedValue`でdomain separationする。マスキング用keyとMessageGroup用keyは分離する。key rotationにはversionと14日以上のqueue drain期間が必要で、in-flight messageが残る間はGroup keyを変更しない。未知フィールドを自動推定して完全にマスクする設計ではなく、route schemaを保守する負担がある。
+完全匿名化ではなく、低エントロピー値の相関リスクがある。出力は少なくとも128 bit（hex 32文字）を使い、`policyId|policyVersion|semanticFieldId|normalizedValue`でdomain separationする。path/bodyで同じ論理IDは同じsemantic field IDへ対応付ける。マスキング用key、MessageGroup用key、Idempotency用keyは分離する。稼働中のkey rotationでresource identityが変わるため、labではin-place rotationをせず、全queue/record解決とUAT DB resetを伴うproject epoch更新だけを許可する。データを保持したままのkey rotationにはstable mapping/re-key機構が必要で、対象外とする。未知フィールドを自動推定して完全にマスクする設計ではなく、route schemaを保守する負担がある。

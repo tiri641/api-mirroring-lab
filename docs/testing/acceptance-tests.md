@@ -6,19 +6,19 @@
 
 | ID | 検証内容 | 要件 | 状態 | 証跡/課題 |
 |---|---|---|---|---|
-| TC-001 | 本番とUATへの正常API連携 | FR-004,006 | 未実施 | Phase 4 |
-| TC-002 | 中継障害時5分以内復旧 | AV-001 | 未実施 | HAプロファイルのみ。目標60秒/最大300秒、障害注入から新規認証API成功までを測定 |
+| TC-001 | 本番とUATへの正常API連携 | FR-001, FR-004, FR-006, CT-001 | 未実施 | Phase 1でdirect CRUDを確認してService A freeze manifest/digestを記録後、Phase 4で同じService Aからrelay/UAT CRUDを確認 |
+| TC-002 | 中継障害時5分以内復旧 | AV-001 | 未実施 | LabではRelay Lambda/API統合障害を対象に、health-checker・共通VPCE・DNS Resolverが稼働する条件で測定。共通AZ全停止への自動復旧は非HA profileの対象外。HA profileで実施する場合は独立health pathを先に設計。目標60秒/最大300秒 |
 | TC-003 | UAT障害時本番継続 | AV-003 | 未実施 | Phase 8。UAT停止、ESM guard、UAT ALB拒否でもProd継続 |
-| TC-004 | 本番p95増加 | PF-001 | 未実施 | baseline比p95増加<=300ms、同一payload/サンプル数を固定 |
-| TC-005 | UAT遅延p95<=5秒 | PF-002 | 未実施 | Phase 8 |
-| TC-006 | Correlation IDで原因特定 | AV-002 | 未実施 | Logs/SQS/DB |
-| TC-007 | 同一resource順序 | PF-003 | 未実施 | sequence/version契約、poison message後のblockedGroup、先行再送完了後の後続再開を確認 |
-| TC-008 | 重複冪等性 | AV-004 | 未実施 | Idempotency-Key必須、5分超再送/DB transaction/鍵rotation中の旧version照合を含む |
-| TC-009 | transient retry | AV-005 | 未実施 | 408/425/429/500/502/503/504/timeout。HTTPは最大4回、handler errorのSQS保護再受信は2回、業務HTTP試行で乗算しない |
+| TC-004 | 本番p95増加 | PF-001 | 未実施 | 2分warm-up後、同一payload/負荷でdirect/relay各1,000 request以上を計測。p50/p95/p99/平均/throughput/error rateを比較。各側1,000未満は評価不能 |
+| TC-005 | UAT遅延p95<=5秒 | PF-002 | 未実施 | Lambda①受信からUAT API受信までを同一Correlation IDで記録。正常負荷の5分窓でsample 100件以上、各窓p95<=5秒。100件未満は評価不能、retry/障害窓と分離 |
+| TC-006 | Correlation IDで原因特定 | AV-002 | 未実施 | relay internal、mask、SQS enqueue、SQS receive、Lambda② handler、UAT network、UAT app/DB、intentional stop、failover directを個別誘発し、errorType/CloudTrail/queue/DB/ingressPathの証跡で原因を1つに分類 |
+| TC-007 | 同一resource順序 | PF-003 | 未実施 | Lambda①完了順を逆転し、SendMessage結果不明/台帳更新失敗後の再送、同一Idempotency-Key retry、sequence gap、DLQ guard、UAT version条件を試し、順序維持またはfail-closedを確認 |
+| TC-008 | 重複冪等性 | AV-004 | 未実施 | 安定した同一Idempotency-Key retry、5分超再送、DB transaction、60日保持を確認。in-place HMAC key rotationは行わない |
+| TC-009 | transient retry | AV-005 | 未実施 | 408/425/429/500/502/503/504/timeout。HTTPは最大4回、501/505等は隔離、handler errorのSQS保護再受信は2回、業務HTTP試行で乗算しない |
 | TC-010 | permanent隔離 | AV-005 | 未実施 | failure queue |
 | TC-011 | DLQアラート | OP-001 | 未実施 | CloudWatch/SNS |
 | TC-012 | UAT負荷制御 | PF-004 | 未実施 | queue age/concurrency |
-| TC-013 | PII masking | SE-001 | 未実施 | body/path/query/header |
+| TC-013 | PII masking | SE-001 | 未実施 | body/path/query/header、同一user IDのpath/body semantic field一致、決定性 |
 | TC-014 | masking/AppConfig failure分離 | SE-001/AV-003/FR-005 | 未実施 | Prod継続、SQS送信ゼロ、last-known-goodを実行に使わない |
 | TC-015 | auth credential分離 | SE-002 | 未実施 | IAM/Secrets |
 | TC-016 | 機密ログ防止 | SE-003 | 未実施 | API Gateway Access/Execution、Lambda、Service B、relay/direct ALBの全log sink。allowlist外のPII path/query、Authorization、bodyが記録されない |
@@ -34,8 +34,13 @@
 | TC-026 | 未変更failover | AV-001/CT-001 | 未実施 | DNS + direct ALB |
 | TC-027 | failover auth互換性 | SE-002 | 未実施 | TLS/Bearer/scope |
 | TC-028 | Fault Injectionの本番隔離 | FR-012 | 未実施 | 専用検証アカウント、allowlist/SCP/IAM Deny/CloudTrail |
-| TC-029 | failure queue手動再送 | FR-008/PF-003 | 未実施 | 新deduplication ID、MirrorGroupBlocks、同一Group後続保留、UAT DB結果、監査記録、1メッセージ/Group各最大3回 |
+| TC-029 | failure queue手動再送 | FR-008/PF-003 | 未実施 | UAT version=sequence-1、同一Group後続なし、ESM停止/in-flight=0の許可条件、新deduplication ID、DB結果、監査記録、最大回数。後続あり/不明は拒否 |
 | TC-030 | SQS payload上限 | FR-006/FR-013/SE-001 | 未実施 | AWS SDKのSendMessage入力単位でUTF-8 JSON本文、属性名、型、値を測定し、合計512KiB以下を許可、512KiB+1を拒否。SQS 1MiBを超えない |
+| TC-031 | 本番/UAT同一イメージ昇格 | FR-002/OP-002 | 未実施 | ECR image digestと両ECS task definitionのdigest一致、環境設定・Secret分離を確認し、digest・実行時刻・証跡を記録 |
+| TC-032 | PII pre-send leak detectorと緊急遮断 | SE-001/OP-001/OP-003 | 未実施 | synthetic sentinelをmasked envelopeに残す故障を注入し、SendMessageなし、値を含まない`PiiLeakDetected`、Global latch open、以後のLambda① enqueue拒否、queue policy/UAT ingressの二次遮断を確認 |
+| TC-033 | 緊急latch read障害のfail-closed | SE-001/AV-003 | 未実施 | DynamoDB Global latch readをtimeout/denyし、Prod応答は継続、SQS登録/UAT転送は0件、原因metric/logにSecret/PIIがないことを確認 |
+| TC-034 | Failover health-checker自身の障害 | AV-001/OP-001 | 未実施 | Scheduler delivery失敗とLambda③ execution失敗を別々に発生させ、遅延retryなし、failure queue/heartbeat Critical通知、両Route 53 health stateと実際のDNS回答を記録。Secondaryへ自動切替すると仮定せず、限界とoperator対応を記録 |
+| TC-035 | health-checker障害時の承認DNS fallback | AV-001/SE-002/OP-002 | 未実施 | Prod正常性を確認後、二者承認workflowでFailover pairをProd ALB Simple Aliasへatomic置換し、新規TCPで検証。health path復旧後に元の2 Aliasへatomic復元し、IAM境界・approval・CloudTrail change ID・DNS/HTTP結果を証跡化 |
 
 ## 記録フォーマット
 

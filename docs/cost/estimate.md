@@ -1,90 +1,103 @@
 # AWSコスト概算（Phase 0）
 
-## 1. 前提
+## 1. 見積条件とプロファイル
 
-これはAWS Pricing Calculatorの正式見積ではなく、Phase 0の構成判断用の概算である。リージョンは東京（ap-northeast-1）、Linux/x86_64 Fargate、On-Demand、720時間/月、USD/JPY=150、税・データ転送・無料利用枠・割引を除外する。Fargateは0.25 vCPU/0.5GB、RDSはdb.t4g.micro相当・20GB・Single-AZ、ログは少量と仮定する。2026年11月の実デプロイ前にAWS Pricing Calculatorとアカウントの無料利用枠で再計算する。
+東京リージョン（`ap-northeast-1`）、On-Demand、720時間/月、USD/JPY=150（計画換算rateでありcurrent FX quoteではない）、税・割引・無料枠を除く計画見積である。AWS Pricing Calculatorによる正式見積ではない。2026年11月29日時点の設計入力であり、作成承認前にAWS Price ListとCalculatorで再取得する。AWS料金は地域・使用量により変わり、Budgetsは上限を強制しない。
 
-### ALB制約対応のラボ最小構成とHA構成
+| リソース | `lab-constrained`（今回の候補） | HA比較プロファイル |
+|---|---|---|
+| VPC / AZ | 3 VPC、各2 AZ subnet | 3 VPC、各2 AZ subnet |
+| ECS Fargate | Service A/Prod/UAT各1 task、計3 task、各0.25 vCPU/0.5GB | 各4 task、計12 task |
+| ALB | Internal ALB 3台、各2 AZ | 同じ |
+| RDS PostgreSQL | Prod/UAT各1台、Single-AZ、各20GB（計40GB） | 各Multi-AZ相当 |
+| Interface Endpoint | Common 8、Prod 4、UAT 4、計16 endpoint-AZ | 同じ16 endpointを各2 AZ、計32 endpoint-AZ |
+| NAT / CA | NATなし。Private CAなし、ラボCA証明書をimport | NATなし。Private CAは別見積 |
 
-- 3 VPC、各2 AZ、Common/Prod/UATのprivate subnet。
-- ALB制約対応ラボ最小: Service A、B Prod、B UATを各2 task（各AZに1 task）、0.25 vCPU/0.5GB。これは可用性を満たす本番構成ではない。
-- 完全なシングルAZは採用不可。Application Load Balancerは異なる2 AZのサブネットを要求する。本プロファイルでは空AZを避けるため各AZにターゲットを置くが、これは可用性・運用上の選択であり、HAを意味しない。
-- HA候補: 各サービス2 task/AZ（合計4 task）へ増やし、RDS Multi-AZ、Interface Endpoint 2AZを採用する。
-- Internal ALB: A、B Prod、B UATの3台。Service AのNext.js画面をAWS上で提供する要件を採用するため、ラボ最小構成の見積に含める。画面をローカル実行へ切り替える場合だけ、Service A ECS/ALBを除く別プロファイルとして再計算する。
-- RDS PostgreSQL: Prod/UATのdb.t4g.micro相当、各Single-AZインスタンス、DB subnet groupは2AZ。実運用Multi-AZは別料金。
-- Interface Endpoint: Common 8サービス、Prod 4サービス、UAT 4サービス、ラボは各1 AZ = 16 endpoint ENI相当、HAは各2 AZ = 32 endpoint ENI相当。S3/DynamoDBはGateway Endpointで追加のEndpoint時間課金なし。カスタムメトリクスはEMF/Logsを使うためmonitoring endpointは追加しない。ラボでは2AZのECSから1AZのEndpoint/RDSへ到達するクロスAZ転送が発生し得るため、下表の固定費とは別に実測GBで計上する。
-- Private CAは含めない。ラボ証明書は持ち込みACM証明書とし、Private CAを採用する場合は別途見積。
+ALBのsubnetだけは異なる2 AZを指定する。Service A/Prod/UATの各ECSサービスは選択した1 AZに1 task、RDSとInterface Endpointも1 AZに置く。ALBのcross-zone load balancingは既定で有効なため、片方のAZにだけtargetがある状態でリクエストを転送できるが、各enabled AZにhealthy targetを置く構成より可用性が低く、選択AZの障害でサービス全体が停止する。これは検証専用のsingle-task profileであり、HA要件を満たさない（[ALBのAZ要件とcross-zone動作](https://docs.aws.amazon.com/elasticloadbalancing/latest/application/application-load-balancers.html)）。
 
-AWS公式の料金モデルは[Fargate](https://aws.amazon.com/fargate/pricing/)、[ALB](https://aws.amazon.com/elasticloadbalancing/pricing/)、[RDS PostgreSQL](https://aws.amazon.com/rds/postgresql/pricing/)、[PrivateLink](https://aws.amazon.com/privatelink/pricing/)、[VPC/NAT](https://aws.amazon.com/vpc/pricing/)で確認する。
+Interface Endpoint内訳は、CommonがECR API/DKR、CloudWatch Logs、Secrets Manager、SQS、AppConfigData、Lambda control plane、execute-apiの8つ。Prod/UATは各ECR API/DKR、Logs、Secrets Managerの4つ。AppConfig control-plane endpointはLambdaから呼び出さないため除外し、DynamoDB/S3はGateway Endpointを使う。Interface EndpointはAZ単位で時間課金とデータ処理課金が発生し、Gateway Endpointに時間課金はない（[AWS PrivateLink料金](https://aws.amazon.com/privatelink/pricing/)）。
 
-## 2. 単価仮定と計算
+## 2. 時間課金の計画入力
 
-| 項目 | 計算用仮定 | 1時間 |
+次の単価は構成比較のための概算入力であり、東京Price Listの取得結果とは扱わない。作成前に公式Price Listで再取得する。
+
+| 項目 | 計算入力 | 月額（720h） |
 |---|---:|---:|
-| Fargate 6 task | 0.25 vCPU/0.5GB、合計約$0.093/h | $0.093 |
-| ALB 3台 | $0.0225/h×3 + 低トラフィック時の計画LCU | $0.092 |
-| RDS 2台 | db.t4g.micro相当 $0.025/h×2 | $0.050 |
-| Interface Endpoint（ラボ1AZ） | $0.01/ENI-h×16 | $0.160 |
-| Lambda/API GW/SQS/SNS | 低トラフィック想定 | $0.005〜0.030 |
-| **小計** | データ量・ログを除く | **$0.400〜0.425** |
+| Fargate 3 task | 計 $0.046215/h（3 × (0.25×$0.05056 + 0.5×$0.00553)） | $33.27 |
+| ALB 3台の基本時間 | 東京計画単価 $0.0243/ALB-h | $52.49 |
+| ALB LCU | 0〜1 LCU/ALB、東京計画単価$0.008/LCU-h、計$0〜0.024/h | $0〜17.28 |
+| RDS 2台のinstance時間 | 計 $0.050/h（db.t4g.micro相当） | $36.00 |
+| Interface Endpoint | 16 endpoint-AZ × $0.014/h | $161.28 |
+| **実行中固定費小計** | **$0.393115〜0.417115/h** | **$283.04〜300.32** |
 
-上記単価は計画用の丸め値で、東京の最新価格を確定するものではない。PrivateLinkはAZごとに時間課金とデータ処理課金、Fargateは要求vCPU/メモリ秒、ALBは時間+LCU、RDSはDB時間+ストレージ/backupで課金される。RDSは`db.t4g.micro`のCPU credit（Unlimited利用時）、20GBストレージ、backup retention 1日を別項目として扱う。
+ALBは基本時間とLCUを分けている。ALBは時間とLCUで課金され、Fargateは要求vCPU/メモリ/実行時間で課金される（[ALB料金](https://aws.amazon.com/elasticloadbalancing/pricing/)、[Fargate料金](https://aws.amazon.com/fargate/pricing/)）。RDSのstorage、backup、CPU creditはinstance時間に含めない。
 
-### 変動費の計画入力
+### 稼働時間別
 
-初期見積では、API 10,000 requests/月、平均payload 50 KiB、SQS処理量20 GiB/月、CloudWatch Logs 1 GiB/月・保持7日、custom metrics 30本（standard resolution）、alarms 25本（metric reference 40個、composite 2個）、Dashboard 1個、Logs Insights検索1GiB/月、ECR 5イメージ/各500MB、S3 artifact 1GB、RDS backup 20GB、MirrorGroupBlocks 100MB・50,000 messages/月・1件あたりGet/Put/Update最大3回、クロスAZ転送5 GiB/月、外向き転送0 GiB/月を上限入力とする。ここでcross-AZ 5 GiBはECS-Endpoint 2 GiB、ECS-RDS 2 GiB、Peering 1 GiBの各方向別課金対象バイト合計であり、論理payload量とは別に記録する。Health Check Source 3 AZ、Private Endpoint Health Check、追加Endpoint、PITRは低コストプロファイルから除外し、HA別見積に分離する。これらは実績ではなく計画値であり、AWS Pricing Calculatorへ同じ入力を渡して正式再計算する。ログ量、SQS/PrivateLink GB、Route 53 query、KMS、ECR/S3、backup、cross-AZを含む総額が3,000円を超える場合は、予算通知ではなく稼働時間を短縮する。
-
-この上限入力を再計算できるよう、変動費は次の単位で分離する。`月額 = quantity × unit price × duration`、GB課金はin/outを別方向で掛け、EMFのcustom metricはLogs取込・保存量として計上する。
-
-| 変動項目 | 数量 | 計算単位 | 備考 |
-|---|---:|---|---|
-| CloudWatch Logs/EMF | 1 GiB/月 | 取込・保存 $/GiB | 7日保持 |
-| CloudWatch alarms/metrics | 25 alarms / 30 series | 最新Pricingの月額単価 | EMF生成分を含む |
-| SQS/API Gateway/Lambda | 10,000 request/月 | request単価 | payload 50 KiBを別計上 |
-| PrivateLink処理 | 20 GiB/月 | processed GB単価 | Endpoint時間課金は固定小計へ含む |
-| ECS↔Endpoint cross-AZ | 1.0 GiB in + 1.0 GiB out/月 | direction別GB単価 | 5 GiB総量のうち2 GiB。2AZ task→1AZ endpoint |
-| ECS↔RDS cross-AZ | 1.0 GiB in + 1.0 GiB out/月 | direction別GB単価 | 5 GiB総量のうち2 GiB。RDS配置AZとtask AZを記録 |
-| Common↔Prod/UAT peering | 0.5 GiB in + 0.5 GiB out/月 | direction別GB単価 | 5 GiB総量のうち1 GiB。VPC Peering転送 |
-| RDS/ECR/S3/backup/DynamoDB | 20GB DB + 20GB backup + 2.5GB artifacts + PITR 0GB | storage単価 | 低コストprofileはPITR無効。CPU credit、final/manual snapshotを別確認 |
-| Route 53/Secrets/AppConfig/SNS/KMS/DynamoDB | 実リクエスト数 | request/月単価 | DynamoDBはオンデマンド。Gateway Endpoint時間は追加なし |
-| 価格/使用量 contingency | 固定費+上記実費の残余 | 目標総額との差額 | 低$70/月、高$60/月の保守枠。実費ではない |
-
-計画枠は、固定費$288〜306/月 + 上記実費（初期入力で$12〜22/月） + contingency $60〜70/月である。$360〜398/月は各レンジを独立に組み合わせた理論範囲で、採用する保守的な端点は「低固定$288 + 低変動$12 + 高contingency$70 = $370」と「高固定$306 + 高変動$22 + 低contingency$60 = $388」の対応付けとし、$370〜388/月（約55,500〜58,200円）を表示する。contingencyを請求実績と混同せず、Cost Explorerで実績が取れた時点で削除する。
-
-## 3. 稼働時間別
-
-| 稼働 | 構成小計 | 150円/USD換算 | 備考 |
+| 起動時間 | 実行中固定費 | 円換算 | 含まない費用 |
 |---|---:|---:|---|
-| 1時間 | $0.514〜0.539 | 約77〜81円 | 固定費に計画変動費・ログ・storage・cross-AZの上限入力を加えた概算 |
-| 1日(24h) | $12.34〜12.94 | 約1,851〜1,941円 | 同上。実際の変動費はデータ量で変動 |
-| 8時間 | $4.11〜4.31 | 約617〜647円 | 同上 |
-| 1か月(720h) | $370〜388（ALB制約対応ラボ最小の保守的な計画値） | 約55,500〜58,200円 | 東京の最新単価・実績GBで再計算する |
+| 1時間 | $0.39〜0.42 | 約59〜63円 | 月次保管、API利用、ログ、データ処理 |
+| 1日（24時間） | $9.43〜10.01 | 約1,415〜1,502円 | 同上 |
+| 8時間 | $3.14〜3.34 | 約472〜501円 | 同上 |
+| 1か月（720時間） | $283.04〜300.32 | 約42,460〜45,050円 | 変動費・予備費 |
 
-HA候補（12 task、RDS Multi-AZ、Interface Endpoint 2AZ）は、提示単価を機械的に適用すると約$0.703〜0.728/h、720時間で約$506〜524/月（約75,900〜78,600円）である。RDS Multi-AZ、Private CA、追加Health Check Source、ログ/転送は別途増加する。旧見積の約$390〜430/月は中間プロファイルであり、完全なHA見積ではない。
+短時間稼働の固定費計算であり、停止中も残るDB storage、snapshot、Logs、Secrets、ECR、S3などは時間按分しない。Interface EndpointとALBは部分時間も時間単位で課金される。
 
-HAでRTO判定を行う場合はCommon VPCのHealth Check Sourceを3 AZへ増やす。3 AZ source、fast health check、追加Endpoint/転送は上記HA候補へ未算入のため、HA試験前に別プロファイルとしてPricing Calculatorで再計算する。低コスト`lab-constrained`の月額55,500〜58,200円と混同しない。
+## 3. 使用量課金・月次残存費
 
-上表の$0.514〜0.539/hは、固定小計$0.400〜0.425/hに、変動費・ログ・storage・cross-AZ転送の計画枠を加えた保守的な概算である。ストレージ、RDS backup、CloudWatch Logs/metrics、ECR、Route 53 hosted zone/query、Secrets、AppConfig、SNS、データ転送の実績が計画枠を超えれば増額する。Service A用ALBを除く場合は、Service Aをローカル実行する別プロファイルとしてタスク数・接続経路・費用を再計算し、構成図と要件を同時に更新する。現採用候補は3 ALB/6 taskを含む。
+初期試算の月間入力はAPI 10,000 requests、平均payload 50 KiB、PrivateLink処理20 GiB、CloudWatch Logs 1 GiB（保持7日）、custom metrics 30 series、alarm 25、Dashboard 1、Logs Insights検索1 GiB、ECR 5 image各500MB、S3 artifact 1GB、RDS storage計40GB、backup対象最大40GB、cross-AZ転送5 GiBとする。実測値ではなく、Calculatorへ入力する計画値である。
 
-従来の「最小3 task・Endpoint 2AZで月約55,500〜58,200円」という数字は、ALB制約や変動費を含めた保守的な計画値として扱う。今回もALBは2AZ、ECSは各AZ 1 task、RDSはSingle-AZ、Interface Endpointは1AZとし、完全なシングルAZではない。固定費だけを抜き出すと約43,200〜45,900円/月だが、予算判断には上表の約55,500〜58,200円/月を使う。
+先行版に記載した「その他変動費$12〜22/月」は明細・料金根拠がなく、見積値として不適切なため撤回する。以下は確認できた料金の計画入力であり、Tokyoの現行Price List確認が必要な項目を未価格化として分離する。
+
+| 項目 | 計画量・単価入力 | 月額計画値 | 状態 |
+|---|---|---:|---|
+| Secrets Manager | 13 secrets × $0.40/secret-month | $5.20 | AWS掲載単価。API callは別途 |
+| CloudWatch custom metrics (EMF) | 30 series × $0.30/series-month | $9.00 | 掲載単価例。各dimension組合せでseries増加 |
+| CloudWatch standard alarms | 25 alarm metrics × $0.10/alarm-month | $2.50 | 掲載単価例。composite alarm等は別 |
+| Route 53 Private Hosted Zone | 1 zone × $0.50/month | $0.50 | AWS掲載単価。health check課金は構成をPrice Listで確認 |
+| API Gateway REST | 10,000 requests × $3.50/millionの計算例 | $0.035 | 掲載例。東京単価・PrivateLinkは別確認 |
+| その他API/使用量 | Lambda、SQS（mirror/DLQ/failure/health-checker queues）、AppConfig、DynamoDB、SNS、Scheduler、CloudWatch Logs/Insights、RDS storage/backup、ECR、S3、転送、dashboard | 未価格化 | Tokyo現行単価・保持量が未確定。上記小計に含めない |
+
+確認できた上記4つの月額保持費（Secrets、metrics、alarms、Hosted Zone）は$17.20。API Gatewayの例を加えた確認済み額は$17.235だが、**総額ではない**。custom metricsは発行時間に応じた按分課金、Secrets/alarms/zoneはリソースを残す期間に応じた課金となる。CloudWatchの無料枠・新規アカウントcreditは計算から除外し、利用できる場合の値引きとして扱う（[CloudWatch料金](https://aws.amazon.com/cloudwatch/pricing/)、[Secrets Manager料金](https://aws.amazon.com/secrets-manager/pricing/)、[Route 53料金](https://aws.amazon.com/route53/pricing/)、[API Gateway料金](https://aws.amazon.com/api-gateway/pricing/)）。
+
+### 稼働パターン
+
+下表の固定費はECS/Fargate、ALB、RDS instance、Interface Endpointの稼働時間に比例する部分だけである。月内に1回だけ8時間起動するケースと、毎日8時間起動するケースを分ける。どちらも保存データ、Secrets、alarm、ログ、snapshot等を含む総額ではない。
+
+| 稼働パターン | 実行中固定費 | 主要な継続費 | 合計の扱い |
+|---|---:|---|---|
+| 1時間 | $0.39〜0.42（約59〜63円） | 月次保持費・使用量課金は別 | 総額ではない |
+| 24時間連続 | $9.43〜10.01（約1,415〜1,502円） | 同上 | 総額ではない |
+| 月1回の8時間セッション | $3.14〜3.34（約472〜501円） | 13 secrets、25 alarms、PHZを残す場合、既知分で$8.20/月。metricsは発行時間按分、API Gateway例は$0.035 | 記載項目の部分小計は約$11.48〜11.67（約1,722〜1,751円）。RDS storage/Logs等は別 |
+| 毎日8時間を30日 | $94.35〜100.11（約14,153〜15,017円） | 月次保持費・使用量課金は別 | 総額ではない |
+| 720時間連続 | $283.04〜300.32（約42,460〜45,050円） | $17.20の既知月次保持費と未価格化分を加算 | 総額はこれを上回る |
+
+ALBとInterface EndpointはECS/RDSを停止しただけでは時間課金が止まらない。セッション終了時にこれらも削除する運用を採る場合、DNS/Peering/API関連の作り直し時間と残存データ保持費を別計上する。RDS停止はstorage/snapshot課金を消さず、停止可能期間の制約があるため、長期保管はsnapshot後のinstance削除を検討する。AWS Pricing Calculator/Price ListでRDS storage、Logs、SQS、Lambda、DynamoDB、AppConfig、Route 53 health check、ECR/S3、転送、証明書を含めた正式見積を行うまで、3,000円以内を保証しない。
+
+### 常時稼働の計画幅
+
+確認済みの稼働中固定費$283.04〜300.32に、Secrets/metrics/alarms/PHZ/API Gateway例の既知費$17.235を加えると$300.28〜317.56/月（約45,041〜47,633円、税・未価格化分を除く）。設計上の20%予備費を適用した計画入力は$360.33〜381.07（約54,050〜57,160円）だが、これは**RDS storage等を含む完全な総額ではなく、上限値でもない**。先行版の$12〜22 variable-cost placeholderと53,110〜58,020円の「総額」表示は廃止する。最終値は東京の現行料金をCalculatorで確定し、未価格化項目と税を加えてから提示する。
+
+### HA比較（未承認、概算）
+
+各serviceを4 task、RDSをMulti-AZ相当、endpointを32 endpoint-AZにした場合の実行中固定費は概ね$0.806〜0.830/h（$580〜597/月）。使用量課金を加えたHA総額は未価格化であり、以前の変動費placeholderを加算した数値は採用しない。Private CA、追加監視、転送、backup増加も含まないため、実装承認前にCalculatorで再見積する。
 
 ## 4. NAT Gatewayとの比較
 
-NAT GatewayはVPCごと・AZごとの時間課金、EIP、処理GB、外部egress、必要ならクロスAZ転送が発生する。VPC Peering経由で別VPCのNAT Gatewayを共有する構成は採用しない。ラボの6 NAT（3 VPC×2AZ）と16 Interface Endpoint（各1AZ）、HAの6 NATと32 Interface Endpointを同じ5 GiB/月入力で比較し、EndpointはService-specific fixed destination、NATは外向き経路とEIPを含めて再計算する。NATは外部egress経路を作るため、固定宛先制御と障害境界も弱くなる。
+PrivateLinkはendpoint時間と処理GB、NAT Gatewayはgateway時間・処理GB・Public IPv4・標準データ転送で比較する（[AWS PrivateLink料金](https://aws.amazon.com/privatelink/pricing/)、[AWS VPC/NAT料金](https://aws.amazon.com/vpc/pricing/)）。下表は同じ20GiB/月を流す計画入力であり、東京の時間単価はCalculatorで再確認する。
 
-第一案はECR API/DKR、Logs、Secrets、SQS、AppConfig、execute-api Interface Endpoint + S3 Gateway EndpointでNATを使わない構成。Endpoint数を減らしてNATを使う案は、各VPCの必要台数、経路、処理GB、外部egressを別見積し、明示承認なしに採用しない。
+| 案 | 固定時間課金の比較単位 | 20GiB/月の処理料 | 主なトレードオフ |
+|---|---:|---:|---|
+| Endpoint、1 AZ | 16 × $0.014/h = $161.28/月 | 約$0.20 | AWSサービス宛先に限定。一般Internet egressなし |
+| NAT、1 AZ/VPC | 3 × ($0.062 NAT + $0.005 IPv4)/h = $144.72/月 | 約$1.24（$0.062/GB仮置き） | 外部宛先へ広いegress経路。AZ跨ぎ転送に注意 |
+| Endpoint、2 AZ | 32 × $0.014/h = $322.56/月 | 約$0.20 | endpoint AZ冗長化 |
+| NAT、2 AZ/VPC | 6 × ($0.062 NAT + $0.005 IPv4)/h = $289.44/月 | 約$1.24（同上） | NAT冗長化。Internet egress可能性とEIP管理 |
 
-## 5. 予算と残存課金
+上記の東京単価は計画用の仮定で、取得済みのAWS Calculator結果ではない。NATの台数は可用性を揃えた1台/AZ比較であり、1台だけを複数AZから共有する案はクロスAZ転送と障害範囲を別計算する。今回の第一案は、AWSサービスだけへ接続するInterface/Gateway Endpointであり、単価と転送量をPrice Listで再確認してから承認する。
 
-- 月額予算3,000円（計画上限$20）に対し、50%=1,500円、80%=2,400円、100%=3,000円でSNS通知する。
-- AWS Budgetsは請求データ遅延があり、通知は利用を停止する上限ではない。予算超過前にリソースを自動削除する前提にしない。
-- 短時間AWS検証の上限を月8時間、1回あたり最大8時間、`AutoDeleteAfter`を必須とする。起動前に予約枠と終了担当を記録し、終了後に削除Runbookと翌日Cost Explorer確認を実施する。これは費用上限を保証しない。
-- Private CAはラボ見積から除外し、インポート証明書を使う。Private CAを採用する場合は固定費・証明書・OCSPを別予算で承認する。
-- RDS削除時のfinal snapshot、手動snapshot、CloudWatch Logs、ECR images、S3 artifact、Private Hosted Zone、Interface Endpoint、NAT Gateway、Private CAは削除後も課金/保持が残る可能性がある。
-- すべてのリソースに`Project=api-mirroring-lab`、`Phase`、`Environment`、`Owner`、`AutoDeleteAfter`タグを付ける。
+## 5. Budgets・停止後の費用
 
-## 6. 推奨運用プロファイル
-
-1. Phase 1: Docker Compose + TestcontainersでAWS固定費なし。
-2. AWS検証: 月8時間以内で予約した時間だけEndpoint/ECS/ALB/RDSを起動し、終了後にRunbookで削除/スナップショット確認。
-3. 常時稼働HA: 月額3,000円の制約を外し、正式なAWS見積と承認を取得。
+- 暫定予算3,000円に対し、50%/80%/100%で1,500円/2,400円/3,000円のSNS通知を設定する。Budgetsは請求データ遅延があり、自動停止や上限保証ではない。
+- 常時稼働は予算を大幅に超える。AWS検証は予約した時間だけ起動し、月8時間を運用目標とする。ALB/Interface Endpointもセッション後に削除し、必要なRDS snapshotだけを承認して保管する。8時間稼働費だけでは月額を表せず、保持費を加えても3,000円以内かCalculatorで確かめる。
+- 停止後もRDS snapshot、CloudWatch Logs、ECR image、S3 artifact、Private Hosted Zone、Secrets Manager secret、KMS key、Private CA、未解放EIPなどが課金・保持される可能性がある。
+- 全リソースへ`Project=api-mirroring-lab`、`Phase`、`Environment`、`Owner`、`AutoDeleteAfter`を付け、終了Runbookで残存課金を翌日に確認する。

@@ -1,6 +1,8 @@
 {
   "status": "phase-1-template",
   "serviceRoot": "apps/service-a",
+  "apiContractPath": "docs/api/service-b-contract.md",
+  "apiContractDigest": null,
   "allowedRuntimeConfigPaths": [
     "SERVICE_B_BASE_URL",
     "SERVICE_B_AUTH_SECRET_ARN"
@@ -8,5 +10,5 @@
   "freezeCommit": null,
   "files": [],
   "generatedAt": null,
-  "note": "Phase 1でService Aの直接連携を確認した後に生成し、コード変更禁止CIの基準にする。"
+  "note": "Phase 1でService Aの直接連携とAPI契約を確認した後に生成する。freezeCommit/filesはコード変更禁止CI、apiContractDigestはService Aのリクエスト/レスポンス契約変更検知に使う。"
 }
