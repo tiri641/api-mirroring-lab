@@ -18,10 +18,10 @@ backoffは例として100ms、200ms、400msにjitterを加える。UAT API timeo
 - FIFO queue、content based deduplicationは使わず、`MessageDeduplicationId=requestId`を明示。
 - MessageGroupIdはマスク済みresource key。
 - Batch size 1を初期値にし、順序と失敗境界を明確化。必要なら同一groupを含むbatchのpartial failureをテストする。
-- Visibility timeoutはLambda② timeoutと内部4試行の最大時間より長くする。
-- Message retention 14日、DLQ redrive maxReceiveCountは内部試行と分離して決める。受信回数だけでHTTP最大試行回数を判断しない。
+- Lambda②の初期timeoutは30秒、UAT HTTPはconnect 1秒/read 5秒、全体deadlineは20秒とする。HTTPは初回を含む4試行、backoff上限を1秒とする。
+- Visibility timeoutは180秒（Lambda② timeoutの6倍以上）とし、Message retentionは14日、DLQの`maxReceiveCount`は3とする。受信回数だけでHTTP最大試行回数を判断しない。
 - MaximumConcurrencyとReservedConcurrencyでUATを保護する。RPSの厳密な上限ではないため、UAT処理時間とqueue ageを併せて調整する。
-- 失敗メッセージqueueは、永久失敗・retry exhaustedを手動再送用に保存する。SQS redriveのDLQは想定外handler失敗を隔離する。
+- `uat-mirror.fifo`、`uat-mirror-failure.fifo`、`uat-mirror-dlq.fifo`の名称・責務・ACK条件は[SQSメッセージ仕様](sqs-message.md)で固定する。失敗メッセージqueueは、永久失敗・retry exhaustedを手動再送用に保存し、SQS redriveのDLQは想定外handler失敗を隔離する。
 
 ## 3. ログ
 
@@ -36,10 +36,10 @@ Namespace `ApiMirroring`、dimensionは`Environment`, `Route`, `ErrorType`など
 | 重要度 | 条件 | 初期アラーム案 |
 |---|---|---|
 | Critical | Prod API連携停止、failover失敗、PII漏えい | 1〜2 datapoints、欠測はbreaching、SNS即時 |
-| Warning | p95劣化、DLQ>=1、queue age>=60s、mask失敗、throttle | 5分継続、低トラフィックはSampleCount>=10条件を別途検討 |
+| Warning | p95劣化、DLQ>=1、failure queue>=1、queue age>=60s、mask失敗、throttle | 5分継続。p95はSampleCount>=10、サンプル不足はNoDataとして別通知 |
 | Info | failover/failback、retry成功、重複、mirror停止/再開 | Dashboard/通知は抑制可能 |
 
-監視対象はAPI Gateway 5XX/Latency/IntegrationLatency、Lambda Errors/Duration/Throttles/Concurrency、ALB HealthyHostCount/target 5XX/response time、RDS CPU/Connections/FreeableMemory/FreeStorage、SQS visible/not-visible/oldest age、DLQ、UAT success/failure/latency/retry/duplicateである。
+監視対象はAPI Gateway 5XX/Latency/IntegrationLatency、Lambda Errors/Duration/Throttles/Concurrency、ALB HealthyHostCount/target 5XX/response time、RDS CPU/Connections/FreeableMemory/FreeStorage、SQS visible/not-visible/oldest age、failure queue、DLQ、UAT success/failure/latency/retry/duplicate、`prodAccepted - sqsSent`差分である。failure queue/DLQの保持期限接近もWarningとする。
 
 ## 5. CloudWatch Logs Insights例
 
@@ -50,4 +50,3 @@ fields @timestamp, level, stage, environment, routeTemplate, errorType, duration
 ```
 
 本文検索を前提にしない。Correlation IDごとの欠損判定は、Relay accepted、SQS sent、UAT received、UAT outcomeのイベント集合で行う。
-

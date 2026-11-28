@@ -2,7 +2,7 @@
 
 ## 0. 今回のAWS検証プロファイル
 
-完全なシングルAZは採用しない。Application Load Balancerは異なる2つのAZのサブネットを必要とし、各有効AZにターゲットを用意する必要があるためである。今回は次の「ALB制約対応の低コスト構成」とする。
+完全なシングルAZは採用しない。Application Load Balancerは異なる2つのAZのサブネットを必要とするためである。今回は、ALBの空AZによる障害・503リスクを避けるため、各AZへ最小1タスクを置く「ALB制約対応の低コスト構成」とする。
 
 - 各VPCにAZ-a/AZ-bのサブネットを用意する。
 - 各Internal ALBを2AZへ配置する。
@@ -11,7 +11,7 @@
 - Interface Endpointは1AZ配置とし、AZ障害時のAWS API到達性は保証しない。
 - RDS Multi-AZ、Endpointの2AZ冗長化、Private CA、NAT Gatewayは今回の検証プロファイルに含めない。
 
-この構成はALBの作成・疎通確認を可能にする最小構成であり、可用性要件AV-001を満たす本番構成ではない。RTO、フェイルオーバー、AZ障害耐性の評価結果はこの制約付きプロファイルの実測値として記録する。
+この構成はALBの作成・疎通確認を可能にする最小構成であり、RDSとInterface Endpointが冗長化されていないため、可用性要件AV-001を満たす本番構成ではない。RTOの合否はHA検証プロファイルでのみ判定し、この構成の実測値には`profile=lab-constrained`を付ける。
 
 ## 1. 推奨構成
 
@@ -21,13 +21,14 @@
 2. Private Hosted ZoneのPrimary AliasはAPI Gateway用Interface VPC Endpointへ解決する。
 3. Private REST API GatewayはLambda①をLambda proxy integrationで呼ぶ。
 4. Lambda①は認証を確認し、本番Internal ALBへ同期転送する。本番応答だけをサービスAへ返す。
-5. 認証済みリクエストについて、AppConfigのroute policyを確認し、許可されたデータだけをマスクしてSQS FIFOへ送る。SQS登録の失敗は本番応答を失敗扱いにしない。
-6. Lambda②はSQSを受信し、UAT専用Bearer Tokenを付与してUAT Internal ALBへ送る。UATのHTTP結果はサービスAへ返さない。
-7. UAT側サービスBはIdempotency KeyをDBトランザクション内で処理する。
+5. 本番応答の認証結果を確認する。Prodが401/403の場合はSQSへ登録せず、本番応答だけを返す。
+6. 認証済みリクエストについて、AppConfigのroute policyを確認し、許可されたデータだけをマスクしてSQS FIFOへ送る。SQS登録の失敗は本番応答を失敗扱いにしない。
+7. Lambda②はSQSを受信し、UAT専用Bearer Tokenを付与してUAT Internal ALBへ送る。UATのHTTP結果はサービスAへ返さない。
+8. UAT側サービスBはIdempotency KeyをDBトランザクション内で処理する。
 
 ### 1.2 フェイルオーバー
 
-同じ `api.example.internal` のSecondary Aliasは本番Internal ALBを指す。中継基盤だけが不健全と判定された場合、DNSは本番ALBへ解決され、サービスAのコード変更なしに既存のAPI契約と本番Bearer Tokenで直接接続できる。本番自体が停止している場合はSecondaryも不健全となり、切替だけでは復旧しない。
+同じ `api.example.internal` のSecondary Aliasは本番Internal ALBを指す。中継基盤だけが不健全と判定された場合、DNSは本番ALBへ解決され、サービスAのコード変更なしに既存のAPI契約と本番Bearer Tokenで直接接続できる。Service Bはプロキシ経由・直接ALB経由の両方でBearer認証を必須とし、直接経路が認証gateを迂回しないようにする。本番自体が停止している場合はSecondaryも不健全となり、切替だけでは復旧しない。
 
 ## 2. コンポーネント責務
 
@@ -61,10 +62,11 @@ sequenceDiagram
     A->>APIGW: HTTP API + Prod Bearer + Idempotency-Key
     APIGW->>R: Lambda proxy event
     R->>R: auth gate / correlation ID
-    par 本番同期転送
-        R->>P: same method/path/query/body + Prod auth
-        P-->>R: production response
-    and ミラー準備
+    R->>P: same method/path/query/body + Prod auth
+    P-->>R: production response
+    alt Prod 401/403
+        R->>R: mirror禁止理由を記録
+    else 認証済み業務結果
         R->>R: AppConfig route判定
         R->>R: allowlist mask/HMAC
         R->>Q: masked message + group/dedup IDs
@@ -77,7 +79,11 @@ sequenceDiagram
     U-->>F: status/result
 ```
 
-Lambda①は本番応答・マスキング・SQS送信の全ての結果を確定させてからレスポンスを返す。レスポンス後のfire-and-forgetは使わない。SQS送信は短いbounded timeoutで打ち切り、失敗理由をメトリクス/ログへ記録する。
+Lambda①は本番応答・マスキング・SQS送信の全ての結果を確定させてからレスポンスを返す。レスポンス後のfire-and-forgetは使わない。SQS送信は短いbounded timeoutで打ち切り、失敗理由をメトリクス/ログへ記録する。Prod成功後のSQS欠損はOutboxを対象外とするためベストエフォートであり、`prodAccepted`と`sqsSent`の差分をCorrelation IDで検知する。
+
+### 同期処理のtimeout budget
+
+Lambda①はAPI Gateway統合8秒に対して7秒で強制終了し、Lambdaの残時間を使い切らない。目標予算は、Prod接続3秒、AppConfigのキャッシュ参照200ms、マスキング300ms、SQS送信1秒、レスポンス余裕500msとする。AppConfig取得失敗時はlast-known-goodを最大5分だけ使い、期限切れまたは不在ならSQS登録をスキップして本番応答を返す。SQS送信がdeadlineを超えた場合も同様に本番応答を優先する。
 
 ## 4. 障害系シーケンス
 
@@ -111,7 +117,7 @@ sequenceDiagram
 | PII漏えい疑い | OFF | Disabled | OFF |
 | 本番性能劣化 | OFF | 状況に応じる | 状況に応じる |
 
-UAT停止は先にAppConfigをOFFにしてからEvent Source Mappingを停止し、in-flight処理の状態を確認する。再開は逆順で、AppConfig反映を確認後にMappingを有効化する。
+UAT停止は先にAppConfigをOFFにしてからEvent Source Mappingを停止し、`uatForwardingEnabled`をOFFにしてin-flight処理の状態を確認する。再開は逆順で、mask policyと`uatForwardingEnabled`の反映を確認後にMappingを有効化する。3つのflagが矛盾した場合はOFFを有効とする。
 
 ## 6. AWS構成図
 
@@ -139,7 +145,8 @@ flowchart LR
       DBU[(RDS UAT)]
     end
     DNS[Route 53 Private Hosted Zone<br/>Failover api.example.internal]
-    A --> ALBA --> DNS
+    Client[利用者] --> ALBA --> A
+    A --> DNS
     DNS --> VPCE --> APIGW --> R
     R -->|VPC Peering| ALBP --> BP --> DBP
     R --> Q --> F

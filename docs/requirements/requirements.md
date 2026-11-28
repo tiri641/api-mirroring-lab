@@ -25,14 +25,14 @@
 
 | ID | 要件 | 設計上の扱い |
 |---|---|---|
-| AV-001 | 中継障害RTO目標1分、最大5分 | 1分Scheduler×2回では2分以上になるため、Route 53 Private Endpoint Health Check候補と実測を併用。保証値ではない |
-| AV-002 | 欠損原因をCorrelation ID単位で識別 | 永続台帳は作らず、構造化ログ・SQS/DLQ・UATDB・検証ツールで突合 |
+| AV-001 | 中継障害RTO目標1分、最大5分 | HA検証プロファイルではPrivate Endpoint Health Check（10秒、閾値2）を使い、障害注入から認証付き新規API成功までを測定。低コストラボでは合否判定しない |
+| AV-002 | 欠損原因をCorrelation ID単位で識別 | 永続台帳は作らず、`prodAccepted`/`sqsSent`/UATDB/DLQのイベント集合で突合。Outbox対象外のためミラーRPOはベストエフォート |
 | AV-003 | UAT障害を本番へ波及させない | SQS、Lambda②Reserved/MaximumConcurrency、短い同期待ち時間 |
 | AV-004 | UAT重複を業務効果1回にする | UAT DBのIdempotency Key UNIQUE制約と同一トランザクション。FIFOだけに依存しない |
 | AV-005 | transientのみ最大3 retry | Lambda②内のHTTP試行を初回含む4回とし、失敗イベントを隔離。SQS receive countとHTTP試行回数を分離記録 |
 | PF-001 | 本番p95増加目標300ms以内 | ベースラインをPhase 1で計測し、同期本番転送とSQS登録待ちの寄与を別計測 |
 | PF-002 | UAT連携p95 5秒以内 | Lambda①受信時刻からUAT受信/完了までをCorrelation IDで測定 |
-| PF-003 | 同一リソース順序維持 | MessageGroupId=マスキング済みresource key。送信元の並行送信順序は保証外として測定 |
+| PF-003 | 同一リソース順序維持 | MessageGroupId=マスキング済みresource key。Lambda①並行実行前の送信順序は保証外。sequence契約がない場合はSQS到着順を検証 |
 | PF-004 | UAT負荷制御 | FIFO、BatchSize、MaximumConcurrency、ReservedConcurrency、滞留アラーム |
 | SE-001 | PIIをSQSへ生で入れない | allowlist policy、HMAC-SHA256、Authorization除去、失敗時fail-closed |
 | SE-002 | 本番/UAT認証情報分離 | Lambda①は本番認証/HMAC、Lambda②はUAT認証だけ取得 |
@@ -49,17 +49,19 @@
 - RDSは本番/UATで別インスタンス。RDS共有、公開、実個人情報の使用は禁止。
 - Route 53はHTTPプロキシではない。DNS TTL、接続再利用、クライアントのキャッシュによりRTOは変動する。
 - Lambdaのレスポンス返却後に未完了の非同期処理を残す実装は禁止。SQS登録はbounded timeoutまで待って結果を確定する。
+- Service Bは中継経由・Failover時の直接ALB経由の両方でBearer認証を必須にする。Service Aのブラウザへ本番Secretを配信しない。
+- Fault Injectionは専用検証アカウント/Role、対象ARN allowlist、承認、期限、CloudTrail監査、Production explicit Denyを必須とする。
 
 ## 5. 今回の検証プロファイル（本番想定との差分）
 
-月額3,000円の制約を踏まえ、AWS上のハンズオンは常時稼働の高可用性構成ではなく、次の低コストプロファイルを候補とする。ただし、Application Load Balancerは異なる2つのAZのサブネットを要求し、ターゲットも有効化した各AZに必要になるため、完全なシングルAZにはできない。
+月額3,000円の制約を踏まえ、AWS上のハンズオンは常時稼働の高可用性構成ではなく、次の低コストプロファイルを候補とする。ただし、Application Load Balancerは異なる2つのAZのサブネットを要求するため、完全なシングルAZにはできない。各AZにターゲットを置くのは空AZを避けるための本プロファイルの選択であり、HAを意味しない。
 
 - 各VPCはAZ-a/AZ-bのサブネットを作成する。
 - Internal ALBは2AZで構成する。
 - Service A、Service B本番、Service B UATは各1タスクをAZ-a/AZ-bへ1台ずつ配置する。
 - RDSはDB subnet groupを2AZとするが、DBインスタンスはSingle-AZとする。
 - Interface VPC Endpointは原則1AZだけに配置し、Endpoint障害時の可用性を検証対象外とする。
-- NAT Gateway、RDS Multi-AZ、Private CA、常時稼働の冗長タスクは採用しない。
+- NAT Gateway、RDS Multi-AZ、Private CAは採用しない。ECSの各AZ 1タスクはALBの空AZを避けるための最小配置であり、余剰タスクではない。
 
 このプロファイルは「ALBの作成要件を満たす最小構成」であり、AZ障害に耐えるHA構成ではない。実運用想定では、ECSタスク、Interface Endpoint、RDSを2AZ以上へ冗長化する。
 
@@ -67,9 +69,17 @@
 
 | ID | 内容 | 推奨案 | 承認/実測 |
 |---|---|---|---|
-| C-001 | 1分間隔・連続2回失敗とRTO1分は同時成立しない | Lambda③は1分診断、Route 53 Private Endpoint Health Checkを10秒/30秒・閾値2の自動切替候補にする | Phase 6でAWS上の実測が必要 |
+| C-001 | 1分間隔・連続2回失敗とRTO1分は同時成立しない | HA検証ではPrivate Endpoint Health Check 10秒・閾値2を採用候補として固定。Lambda③は診断用。RTOは障害注入から新規認証API成功までを実測 | Phase 6でAWS上の実測が必要 |
 | C-002 | `example.internal`に公開ACM証明書は発行できない | ラボCA証明書をACMへインポートし、サービスAにCAを配布。実運用は既存PKI/AWS Private CAを別見積 | 証明書運用方針の承認が必要 |
 | C-003 | 月額3,000円と3VPC/ALB/RDS/Endpoint常時稼働は不成立 | Phase 1はDocker、AWSは時間課金の短時間検証。今回のAWSはALB制約対応の低コストプロファイル、常時HAは別予算 | 予算または構成プロファイルの承認が必要 |
 | C-004 | サーバー生成IDをPOST後にマスクするには応答依存になる | ハンズオンのPOSTはクライアント生成IDを必須にする。既存APIで不可なら専用IDマッピング設計を追加 | API契約確認が必要 |
 | C-005 | 30秒遅延はAPI Gateway同期制約に近い | 同期経路の障害注入は8/15/25秒、30秒はUAT非同期の試験にする | テスト仕様承認が必要 |
-| C-006 | Private Endpoint Health CheckのHealth Check Sourceは通常3 AZを要求し、原則2 AZと衝突する | 2 AZのCloudWatch Alarm方式を採るか、Common VPCだけ3 AZに拡張するかを承認 | Phase 6実証が必要 |
+| C-006 | Private Endpoint Health CheckのHealth Check Sourceは通常3 AZを要求し、原則2 AZと衝突する | 低コストラボはRTO合否対象外。HA検証時だけCommon VPCを3 AZへ拡張し、Health Check ID/SG/TTLを検証 | Phase 6実証が必要 |
+
+## 7. 追加要件ID
+
+| ID | 要件 | 判定条件 |
+|---|---|---|
+| MG-001 | 計画停止時間0分の移行・切り戻し | DNS切替、既存接続、認証、ミラー停止期間、復旧を記録 |
+| CT-001 | Service Aのコード固定後の変更禁止 | freeze hashとCI差分検知が一致 |
+| QA-001 | HTTPだけでなくUAT業務結果を検証 | CRUD、DB、transaction、冪等性、順序、side effectなしを確認 |

@@ -2,7 +2,7 @@
 
 非同期APIミラーリング基盤の技術検証・ハンズオン。現在は **Phase 0: 設計・実現可能性調査** であり、アプリケーション実装、AWSリソース作成、デプロイは未実施です。
 
-リモートリポジトリ: <https://github.com/tiri641/api-mirroring-lab>（確認時点では公開・空リポジトリ、`main`にコミットなし）
+リモートリポジトリ: <https://github.com/tiri641/api-mirroring-lab>（Phase 0調査時点の状態は、`docs/reviews/phase-0-design-review.md`に記録）
 
 ## Phase 0の判定
 

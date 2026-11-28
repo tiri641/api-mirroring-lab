@@ -31,8 +31,8 @@
 | TC-025 | API互換性 | FR-003/QA-001 | 未実施 | contract |
 | TC-026 | 未変更failover | AV-001/CT-001 | 未実施 | DNS + direct ALB |
 | TC-027 | failover auth互換性 | SE-002 | 未実施 | TLS/Bearer/scope |
+| TC-028 | Fault Injectionの本番隔離 | FR-012 | 未実施 | lab Role/allowlist/SCP/CloudTrail |
 
 ## 記録フォーマット
 
 各テスト実施時は、前提条件、実行コマンド、時刻、期待結果、実結果、Pass/Fail/未実施、証跡、発見課題、改善案、対応要件IDを追記する。個人情報・Secret・生bodyは証跡へ保存しない。
-

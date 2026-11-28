@@ -6,7 +6,7 @@
 
 ## 背景
 
-月額3,000円と、3 VPC・ECS Fargate・Internal ALB・RDS・Private API Gatewayを常時稼働する構成は両立しない。完全なシングルAZへ縮小すれば費用を下げられるが、Application Load Balancerは異なる2 AZのサブネットを要求し、各有効AZにターゲットを用意する必要がある。RDSもDB subnet groupに2 AZのサブネットを要求する。
+月額3,000円と、3 VPC・ECS Fargate・Internal ALB・RDS・Private API Gatewayを常時稼働する構成は両立しない。完全なシングルAZへ縮小すれば費用を下げられるが、Application Load Balancerは異なる2 AZのサブネットを要求する。本プロファイルでは空AZを避けるため各AZにターゲットを置く。RDSもDB subnet groupに2 AZのサブネットを要求する。
 
 ## 選択肢
 

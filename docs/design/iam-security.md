@@ -4,7 +4,7 @@
 
 | Secret | 参照主体 | 用途 |
 |---|---|---|
-| `prod/service-b/token` | Lambda①、Service Aの実行Role | 本番認証 |
+| `prod/service-b/token` | Lambda①、Service Aのserver-only実行Role | 本番認証。ブラウザ・Next.js client bundleへ絶対に露出しない |
 | `uat/service-b/token` | Lambda②、UAT ECS | UAT認証 |
 | `mirroring/hmac/key` | Lambda① | 決定的マスキング |
 | `prod/db/credentials` | Prod ECS task | Prod RDS |
@@ -34,9 +34,27 @@ IAM policyはResourceをARNで限定し、`iam:PassRole`の対象Roleを明示�
 
 ## 4. ログとデータ保護
 
-CloudWatch Logs、SQS、DLQ、RDS、ECR、Secretsは暗号化を有効化する。SQS/DLQはKMS key policyとLambda Roleを限定する。API Gateway/ALBのaccess logはURL query/bodyを含めない設定にし、必要な場合は7日以下の検証保持とする。
+CloudWatch Logs、SQS、DLQ、RDS、ECR、Secretsは暗号化を有効化する。SQS/DLQはKMS key policyとLambda Roleを限定する。ALB access logは受信したrequest URLを記録し得るため、path/queryにはPIIを許可しない契約とする。queryは非PII allowlist、path IDはHMAC済みopaque値だけを許可する。API Gateway data tracingは無効化し、ログバケット/Log Groupは7日以下の検証保持、最小IAM、KMS、削除確認を設定する。
 
 ## 5. GitHub OIDC
 
-信頼ポリシーは`aud=sts.amazonaws.com`と、対象リポジトリ・ブランチ・Environmentの`sub`を指定する。fork/PR/別branchはAssumeRole不可。ProductionはGitHub Environment approvalを必須にし、Actions concurrencyで同時デプロイを一つに制限する。
+信頼ポリシーは`aud=sts.amazonaws.com`と、次のような対象Environmentの`sub`を`StringEquals`で指定する。
 
+```json
+{
+  "Condition": {
+    "StringEquals": {
+      "token.actions.githubusercontent.com:aud": "sts.amazonaws.com",
+      "token.actions.githubusercontent.com:sub": "repo:tiri641/api-mirroring-lab:environment:production"
+    }
+  }
+}
+```
+
+UAT/ProductionでRoleを分離し、Production Environmentはprotected branchを`main`だけに限定する。fork、PR、別branchはAssumeRole不可。固定workflow、GitHub Environment approval、Actions concurrency、最小のECR/CloudFormation/iam:PassRole対象ARNを必須とし、OIDC trust policy変更はCode OwnerレビューとCloudTrail監査を要求する。
+
+## 6. AppConfig・Fault Injectionの境界
+
+AppConfig writer Roleは実行Roleから分離し、configuration profile、environment、JSON Schema、許可されたversionだけを書き込める。Lambda①はAppConfigの文字列をURLやコードとして解釈せず、有限のroute/masking policy IDだけを検証する。変更は承認・CloudTrail・version固定・last-known-good期限とセットで扱う。
+
+Fault Injectionは専用の検証AWSアカウントまたは`Environment=lab`専用Roleでのみ許可する。対象リソースARNをallowlist化し、IAM policyの条件キー、SCP/Deny、期限付きsession tag、承認チケット、CloudTrail監査を組み合わせる。Production RoleからFault Injection、RDS停止、ECS停止、Secret変更を明示的にDenyし、非認証・期限切れ・対象外ARNの起動を拒否する。
