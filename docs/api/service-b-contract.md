@@ -11,6 +11,7 @@ Phase 1でService Aの直接連携を作る前に採用し、直接連携のベ�
 - `X-Request-ID`はService Aが生成する必須UUID v4。論理操作のHTTP retryでは同一値を再利用する。Relay経由では同値をProd Service Bへ転送する。これをCorrelation IDとして各環境のstructured logへ記録する。
 - Prodのpath/body user IDはUUID v4。氏名、メールアドレスなどのPIIをIDに使わない。UATは有効なmirror leaseがある場合だけ小文字hex 32桁のopaque IDを許可する。
 - `X-Mirror-Lease`はUAT転送時にLambda②または承認済みLambda④が付与する内部ヘッダーであり、Service Aから受け付けない。Service B共通コードはProdで拒否し、UATで署名・期限・sequenceを検証する。UATでopaque resource ID/Idempotency-Keyを受け付ける条件もこの検証済みleaseとする。
+- Prodの公開IDはUUID v4のみである。UATの小文字hex 32桁resource IDはこのOpenAPIの公開`UserIdValue`へ含めず、有効な`X-Mirror-Lease`付き内部要求だけで受け付ける。UAT phoneも有効lease時だけ`m_[a-z2-7]{26}`（HMAC-SHA-256先頭128bitのBase32、合計28文字）を不透明な合成値として受け付け、Prodのphone契約は変更しない。
 - `X-Relay-Assertion`はLambda①がProd向けにのみ付与する内部HMAC署名ヘッダーであり、Service A入力から必ず削除する。`method|canonicalPath|X-Request-ID|expiresAt|SHA256(canonicalBody)`を`prod/service-b/relay-assertion-key`で署名し、60秒以内の有効期限を持たせる。Prod Service Bはsignature/expiry/request bindingを検証できた場合だけ`ingressPath=relay`と記録する。headerなしは`direct`、不正headerは値を記録せず`invalidRelayAssertion`として記録する。これは経路分類用でありAPI認証の代替ではない。
 - 変更API成功応答には`Idempotency-Replayed: false`、保存済み結果の再生には`Idempotency-Replayed: true`を返す。Lambda①はProd responseを透過し、Lambda②はこのheaderを重複検知に使う。どちらもPIIを含まない。
 

@@ -4,8 +4,9 @@ info:
   version: 1.0.0
   description: >-
     Service AがPhase 1で直接利用する通常のProd API契約。Service Aは中継用headerを
-    送信しない。UAT opaque IDは有効な内部X-Mirror-Leaseがある場合だけ受理する条件を
-    UserIdValue schema descriptionに記す。設計・契約試験の基準であり、未実装のAPIを実装済みとは示さない。
+    送信しない。公開schemaはProdのUUID v4 IDだけを表す。UAT内部のopaque ID拡張は
+    X-Mirror-Lease条件と合わせてservice-b-contract.mdで定義し、この公開schemaへ混ぜない。
+    設計・契約試験の基準であり、未実装のAPIを実装済みとは示さない。
 servers:
   - url: https://api.example.internal
 security:
@@ -29,6 +30,8 @@ paths:
                     type: array
                     items:
                       $ref: '#/components/schemas/UserRecord'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -89,6 +92,8 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UserRecord'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -153,6 +158,8 @@ paths:
               $ref: '#/components/headers/ETag'
             Idempotency-Replayed:
               $ref: '#/components/headers/IdempotencyReplayed'
+        '400':
+          $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -248,13 +255,22 @@ components:
         enum: ['true', 'false']
   schemas:
     UserIdValue:
-      description: Prod and Service A use UUID v4. UAT accepts an opaque 32-character lowercase hex ID only with a valid signed X-Mirror-Lease.
-      oneOf:
-        - type: string
-          format: uuid
-          pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
-        - type: string
-          pattern: '^[0-9a-f]{32}$'
+      description: Public Prod and Service A contract. UUID v4 only.
+      type: string
+      format: uuid
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+    UatOpaqueUserIdValue:
+      description: Internal UAT-only extension. Accept only with a valid signed X-Mirror-Lease; not used by any public operation schema.
+      type: string
+      pattern: '^[0-9a-f]{32}$'
+      maxLength: 32
+      x-internal: true
+    UatMaskedPhoneValue:
+      description: Internal UAT-only masked phone token. Accept only with a valid signed X-Mirror-Lease; not used by any public operation schema.
+      type: string
+      pattern: '^m_[a-z2-7]{26}$'
+      maxLength: 32
+      x-internal: true
     UserFields:
       type: object
       required: [name, email, phone, address]

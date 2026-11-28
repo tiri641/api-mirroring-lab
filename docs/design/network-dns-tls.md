@@ -4,11 +4,11 @@
 
 | VPC | CIDR | 主要リソース | Peering |
 |---|---|---|---|
-| Common | 10.0.0.0/16 | Service A、Lambda①②③④、API Gateway VPCE、ECR/Logs/Secrets/SQS/AppConfigData/Lambda endpoint、DynamoDB Gateway Endpoint | Prod、UAT |
+| Common | 10.0.0.0/16 | Service A、Lambda①②③④⑤、API Gateway VPCE、ECR/Logs/Secrets/SQS/AppConfigData/Lambda endpoint、DynamoDB Gateway Endpoint | Prod、UAT |
 | Prod | 10.1.0.0/16 | Internal ALB、ECS B、RDS Prod、ECR/Logs/Secrets endpoints | Commonのみ |
 | UAT | 10.2.0.0/16 | Internal ALB、ECS B、RDS UAT、ECR/Logs/Secrets endpoints | Commonのみ |
 
-各VPCは2 AZのprivate app subnetとDB subnetを持つ。ECS serviceとLambdaは選択した1 AZのprivate subnetだけを使い、各ECS serviceは1 taskで稼働する。ALB subnetは各AZで`/27`以上かつ8個以上の空きIPを確保し、RDS DB subnet groupは2AZ以上にする。NAT Gatewayは第一案では使わず、各VPCにECR API/DKR Interface Endpoint、S3 Gateway Endpoint、CloudWatch Logs、Secrets Managerを置く。CommonにはさらにSQS、AppConfigData、Lambda control plane、execute-api Interface EndpointとDynamoDB Gateway Endpointを置く。AppConfig Data Plane clientだけが使うため、AppConfig control-plane Interface Endpointは作らない。Lambda②/③が`UpdateEventSourceMapping`やDLQ guardを実行する制御プレーン経路はLambda Interface Endpointを使用し、インターネット経路へフォールバックしない。Interface Endpointは`privateDnsEnabled=true`を明示し、各サービスの標準プライベート名をVPC内で解決する。カスタムメトリクスは`cloudwatch:PutMetricData`ではなくCloudWatch LogsのEMFを使うため、`monitoring` Interface Endpointは作成しない。今回の低コスト検証プロファイルではInterface Endpointを1AZに限定する。Internal ALBは異なる2AZのsubnetを要求するためALBだけは2AZだが、cross-zone routing先となるtargetは選択AZに1つだけで、選択AZ障害時はサービスが停止する。HA構成ではECS task、Endpointも2AZ以上へ拡張する。
+各VPCは2 AZのprivate app subnetとDB subnetを持つ。ECS serviceとLambdaは選択した1 AZのprivate subnetだけを使い、各ECS serviceは1 taskで稼働する。ALB subnetは各AZで`/27`以上かつ8個以上の空きIPを確保し、RDS DB subnet groupは2AZ以上にする。NAT Gatewayは第一案では使わず、各VPCにECR API/DKR Interface Endpoint、S3 Gateway Endpoint、CloudWatch Logs、Secrets Managerを置く。CommonにはさらにSQS、AppConfigData、Lambda control plane、execute-api Interface EndpointとDynamoDB Gateway Endpointを置く。AppConfig Data Plane clientだけが使うため、AppConfig control-plane Interface Endpointは作らない。Lambda②/⑤が`UpdateEventSourceMapping`やDLQ guardを実行する制御プレーン経路はLambda Interface Endpointを使用し、インターネット経路へフォールバックしない。Interface Endpointは`privateDnsEnabled=true`を明示し、各サービスの標準プライベート名をVPC内で解決する。カスタムメトリクスは`cloudwatch:PutMetricData`ではなくCloudWatch LogsのEMFを使うため、`monitoring` Interface Endpointは作成しない。今回の低コスト検証プロファイルではInterface Endpointを1AZに限定する。Internal ALBは異なる2AZのsubnetを要求するためALBだけは2AZだが、cross-zone routing先となるtargetは選択AZに1つだけで、選択AZ障害時はサービスが停止する。HA構成ではECS task、Endpointも2AZ以上へ拡張する。
 
 VPC Peeringは非推移である。Common→Prod、Common→UATのルートだけを作り、Prod→UATのルートは作らない。CIDR重複はPeering作成前に検査する。
 
@@ -23,13 +23,15 @@ VPC Peeringは非推移である。Common→Prod、Common→UATのルートだ�
 | Lambda① SG | Prod ALB SG | 443 | 同期本番転送 |
 | Lambda③ SG | API Gateway VPCE SG | 443 | Relay Primary readiness probe |
 | Lambda③ SG | Prod ALB SG | 443 | 診断用の直接prod probe。Route 53自動判定とは分離 |
+| Lambda③ SG | CloudWatch Logs VPCE SG | 443 | Probe heartbeat/health metricのEMF logs |
 | Prod ALB SG | Prod ECS task SG | 8080 | ALBでHTTPS終端後、private subnet内のHTTP target。Source SG限定 |
 | Lambda① SG | SQS/Secrets/AppConfigData/Logs VPCE SG | 443 | AWS APIアクセス。業務宛先ではない |
 | Lambda② SG | UAT ALB SG | 443 | 非同期UAT転送 |
 | Lambda④ SG | UAT ALB SG | 443 | 承認済みfailure recordの手動replayのみ |
 | UAT ALB SG | UAT ECS task SG | 8080 | ALBでHTTPS終端後、private subnet内のHTTP target。Source SG限定 |
 | Lambda② SG | SQS/Secrets/AppConfigData/Lambda/Logs VPCE SG | 443 | AWS APIアクセス。ESM制御を含む |
-| Lambda③ SG | SQS/Lambda/Logs VPCE SG | 443 | DLQ guard、ESM停止、状態確認、EMF logs |
+| Lambda⑤ SG | SQS/Lambda/Logs VPCE SG | 443 | DLQ guard、ESM停止、状態確認、EMF logs |
+| Lambda⑤ SG | Common DynamoDB Gateway Endpoint prefix list | 443 | guard lock、sequence/failure state、lease sweepをEndpoint経由で参照/更新 |
 | Lambda④ SG | Secrets/Logs VPCE SG、DynamoDB Gateway Endpoint | 443 | UAT replay secret、対象台帳、構造化ログ。SQS/ESM control planeへの経路なし |
 | Prod ECS task SG | Prod ECR/Logs/Secrets VPCE SG | 443 | Image pull、PIIサニタイズ済みログ、DB/token verifier取得 |
 | UAT ECS task SG | UAT ECR/Logs/Secrets VPCE SG | 443 | Image pull、ログ、DB/token verifier取得 |
@@ -48,8 +50,9 @@ Outboundは次の対応表だけを許可し、他の宛先へのegressは作ら
 | Lambda① | Common DynamoDB Gateway Endpoint prefix list | 443 | route tableでEndpoint経由に固定 |
 | Lambda② | UAT ALB SG、Common SQS/Secrets Manager/AppConfigData/Lambda/CloudWatch Logs VPCE SG | 443 | Prod ALB向け経路なし |
 | Lambda② | Common DynamoDB Gateway Endpoint prefix list | 443 | route tableでEndpoint経由に固定 |
-| Lambda③ | Common execute-api VPCE SG、Prod ALB SG、Common SQS/Lambda/CloudWatch Logs VPCE SG | 443 | Probe/guardの固定宛先のみ |
-| Lambda③ | Common DynamoDB Gateway Endpoint prefix list | 443 | route tableでEndpoint経由に固定 |
+| Lambda③ | Common execute-api VPCE SG、Prod ALB SG、CloudWatch Logs VPCE SG | 443 | TLS検証付きhealth probeだけ |
+| Lambda⑤ | Common SQS/Lambda/CloudWatch Logs VPCE SG | 443 | DLQ source/failure queue、allowlist ESM制御、ログだけ |
+| Lambda⑤ | Common DynamoDB Gateway Endpoint prefix list | 443 | guard lock/lease sweepをroute tableでEndpoint経由に固定 |
 | Prod ECS task | Prod RDS SG | 5432 | 同一環境DBのみ |
 | Prod ECS task | Prod ECR API/ECR DKR/Logs/Secrets Manager VPCE SG | 443 | UAT/Common application endpointへ接続しない |
 | UAT ECS task | UAT RDS SG | 5432 | 同一環境DBのみ |
@@ -79,8 +82,8 @@ Private Custom Domainは`api.example.internal`（業務failover名）と`relay-p
 
 共通名`api.example.internal`だけでなく、`relay-primary.example.internal`（VPCE→Private API→Lambda①の`/readyz`）と`prod-direct.example.internal`（Prod ALB→Service B `/health`）を個別にprobeする。Lambda③は1分Schedulerから両名を独立して呼び、TLS CA/hostname検証を行い、成功1/失敗0のstandard-resolution custom metricをEMFで毎回出す。PrimaryのCloudWatch alarmは`RelayPrimaryProbe`の1-minute period / 1 datapoint / threshold 1 / missing breachingとし、CloudWatch metric health checkのinsufficient-data statusはUnhealthyに設定する。Secondary recordは`ProdDirectProbe`の同条件health checkとALB `EvaluateTargetHealth=true`を両方要求し、clientから見たTLS/HTTP pathとALB target readinessを確認する。Route 53はCloudWatch Alarm stateではなくmetric data streamを評価する。Route 53 HTTPS checker自身はTLS certificateを検証しないため、Lambda③ probeは検証済みCAとhostnameを使う。`/readyz`は固定Prod `GET /health`（DB readinessを含む）を確認し、UAT/SQS/data mutationは行わない。ALB target groupはHTTP/8080 `/health`（同じProd DB readiness）とし、liveness専用`/healthz`をFailover判定に使わない。HTTPSはALBで終端し、ALB→ECSはprivate subnet内でALB SGからのみに許可する。Health Check IDs、alarm設定、Primary/Secondary recordの両条件、CA期限、metric欠測時のunhealthy扱いをCDK Assertionsと障害試験で確認する。
 
-EventBridge Schedulerは最短1分scheduleであり、起動、Lambda処理、EMF取込み、CloudWatch評価、Route 53のDNS回答、Resolver/client cacheが連なるためRTO 1分を保証しない。failure判定は1/1 datapointで早めるが、flapを抑える効果は小さく、failbackはPrimary probeが5分安定してから手動承認する。Lambda③timeoutは90秒、Reserved Concurrency=3、DLQ guard ESM MaximumConcurrency=1とする。1分scheduleと90秒timeoutによりprobeは最大2実行が重なる可能性があり、残り1実行枠をguardへ確保する。Lambda③のDLQ guardは先にESMを止め、既存Lambda②の最大30秒処理が終わるまでUAT送信をquiesceし、停止確認ができなければfailure itemをACKしない。Lambda③にはCommon private subnetからAPI Gateway VPCE/Prod ALBへ接続するSGとrouteを与える。低コストprofileはこのmetric health checkをRoute 53 Primary/Secondaryへ関連付けるが、RTO達成は未証明である。RTOは「障害注入時刻から、Secondary経由の新規TCPによる認証付き非破壊APIが成功するまで」と定義し、目標60秒、最大300秒、DNS TTL・既存接続・client retryを分けて実測する。
-EventBridge Schedulerの配信retryは0回・maximum event ageは60秒、Lambda③の非同期実行も`MaximumRetryAttempts=0`・`MaximumEventAgeInSeconds=60`とし、Scheduler delivery failureとLambda execution failureを専用Standard SQS failure queueへ送る。古いprobe結果の遅延再実行を避け、queue 1件以上またはprobe heartbeat 2分欠測でCritical通知する。これらの設定、failure queue、Alarm動作はTC-034で検証する。
+EventBridge Schedulerは最短1分scheduleであり、起動、Lambda処理、EMF取込み、CloudWatch評価、Route 53のDNS回答、Resolver/client cacheが連なるためRTO 1分を保証しない。failure判定は1/1 datapointで早めるが、flapを抑える効果は小さく、failbackはPrimary probeが5分安定してから手動承認する。Lambda③はtimeout 20秒、Reserved Concurrency=2のhealth probe専用とし、AWSの非同期実行queueが過去のprobeを遅れて再実行した場合は発行から45秒超のeventを破棄してhealth metricを出さない。Lambda⑤はtimeout 90秒、Reserved Concurrency=4、DLQ guard ESM MaximumConcurrency=2とする。AWSはSQS MaximumConcurrencyの最小値を2とし、source visibility timeoutをLambda timeoutの6倍以上にするよう推奨するため、DLQは540秒以上、Main queueはLambda②の30秒timeoutに対して180秒とする。Lambda⑤は1分Schedulerのstale lease sweep最大2実行とDLQ guard最大2実行を受け、DynamoDBの条件付きglobal lockでcritical sectionを直列化する。lock busyのDLQ itemはACKせず再配信する。Lambda③にはCommon private subnetからAPI Gateway VPCE/Prod ALBへ接続するSGとrouteだけを与え、Lambda⑤にはCommon SQS/Lambda/Logs VPCEおよびDynamoDB Gateway Endpointへのrouteだけを与える。低コストprofileはこのmetric health checkをRoute 53 Primary/Secondaryへ関連付けるが、RTO達成は未証明である。RTOは「障害注入時刻から、Secondary経由の新規TCPによる認証付き非破壊APIが成功するまで」と定義し、目標60秒、最大300秒、DNS TTL・既存接続・client retryを分けて実測する。
+EventBridge Schedulerの配信retryは0回・maximum event ageは60秒とする。Lambda③/⑤の非同期設定も`MaximumRetryAttempts=0`・`MaximumEventAgeInSeconds=60`とし、OnFailure destinationを専用Standard SQS failure queueへ送る。AWSではthrottle/system error retryはretry attempts設定だけで停止せずevent ageまで続くため、各handlerは45秒超のScheduler eventをstaleとしてmetricを出さず処理を終える。failure queue、`AsyncEventAge`、`AsyncEventsDropped`、probe heartbeat 2分欠測のいずれかでCritical通知する。これらの設定、failure queue、Alarm動作はTC-034で検証する。
 
 このlab profileではPrimary/Secondaryのprobe metricを同じLambda③とCommon VPCから発行する。Lambda③またはCommonの実行/endpoint経路全体が停止すると両metricが欠測し、両health checkがUnhealthyになる可能性があるため、DNSがSecondaryを返すとは仮定しない。TC-002のRTO測定はhealth-checker、Common VPC、VPCE、Resolverが利用可能な条件下でのRelay Lambda/API統合障害に限定する。AZ全停止を含めて自動切替を要求する構成では、独立した3AZ Private Endpoint Health Check Sourceなどへ設計を切り替え、CloudWatch metric health checkとの併用制約を踏まえて別途コスト・要件レビューする。health-checker control path障害でDNS回答が不適切な場合の運用fallbackは、二者承認付き`dns-override` workflowだけにする。workflowはFailover Alias pairをProd ALBへのSimple Aliasへ一括置換し、復旧後にIaC定義のpairを復元する。IAMはHosted Zone、`api.example.internal`、A record、CREATE/UPSERT/DELETEに制限するが、AliasTarget値はIAMで制限できないため、workflowは固定CDK output以外を受け付けない。これは手動承認を伴う限定運用で、自動failoverやRTO保証の代替ではない。
 

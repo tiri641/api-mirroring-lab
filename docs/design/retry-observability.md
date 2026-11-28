@@ -27,15 +27,17 @@ UnknownはUATが処理済みの可能性がある。送信結果不明を自動�
 ## 2. SQS・Lambda Event Source Mapping
 
 - Main/failure/DLQはFIFO、content-based deduplication無効、batch size 1。Mainの`MessageDeduplicationId`はHMAC済みIdempotency-Key、`MessageGroupId`はHMAC済みresource key。手動再送は新しいopaque deduplication IDを使うが、業務Idempotency-Keyは変えない。
-- Visibility timeout 180秒、message retention 14日、redrive `maxReceiveCount=2`。HTTP試行回数とは別の保護再受信であり、SQS receive countが2になった理由をguardへ渡す。
+- Main queueのVisibility timeoutは180秒（Lambda② timeout 30秒の6倍）、message retention 14日、redrive `maxReceiveCount=5`。これはHTTP試行回数とは別のLambda/SQS配信保護であり、SQS receive countをHTTP試行数へ加算しない。AWSのSQS/Lambda推奨に合わせredrive上限は5以上とする。
 - Lambda② timeout 30秒、Event Source Mapping `MaximumConcurrency=2`、ReservedConcurrency=2、UAT ECS 1 task、DB pool上限2。これは同時実行数制限であり厳密RPS制限ではない。異なるresource groupだけを並列処理する。
-- DLQ guard用Lambda③ Event Source Mapping `MaximumConcurrency=1`、Lambda③ ReservedConcurrency=3、timeout 90秒。1分間隔・最大90秒のprobeは最大2実行が重なり得るため、同時にguardが1枠を使ってもprobe実行枠を残す。既存Lambda②のHTTP処理は最大30秒で終わる設計とする。
+- Lambda③はhealth probe専用。timeout 20秒、ReservedConcurrency=2、1分SchedulerからPrimary/Secondaryを並行probeする。Scheduler delivery retryは0、最大event ageは60秒。Lambda非同期設定は`MaximumRetryAttempts=0`、`MaximumEventAgeInSeconds=60`、OnFailure destinationをhealth-checker failure Standard queueへ設定する。AWS Lambdaはthrottle/system error時に`MaximumRetryAttempts=0`でもevent ageまで再試行するため、handlerは発行から45秒を超えたeventをstaleとして成功終了しhealth metricを出さない。failure destination/`AsyncEventAge`/`AsyncEventsDropped`を監視する。
+- DLQ guardとstale processing lease sweepはLambda⑤へ分離する。Lambda⑤ timeout 90秒、ReservedConcurrency=4、DLQ ESM `MaximumConcurrency=2`。SQS source visibility timeoutは最低540秒（Lambda timeoutの6倍）、retentionは14日。AWSのSQS ScalingConfigでMaximumConcurrencyの最小値は2。Lambda⑤は1分Schedulerのsweep最大2実行とDLQ ESM最大2実行を合わせた最大4枠を確保する。
+- Lambda⑤はDynamoDB `MirrorCircuitState(PK=DLQ_GUARD, SK=LOCK)`の条件付きleaseを所有し、owner UUID、単調増加fencing token、120秒lease expiryでDLQ guardとlease sweepのcritical sectionを直列化する。lockがbusy/不明ならDLQ itemはfailedとして返しACKしない。sweepだけは次周期に再試行するためskipを成功終了として記録する。Lambda⑤の90秒上限に対しleaseは120秒、SQS visibilityは540秒とし、crash/retry時も重複guardを二重実行しない。最大同時実行数2は厳密single-flightを保証しないため、DynamoDB lockが必須。
 - DLQ guardは最初にmain ESMをdisableし、`GetEventSourceMapping`でDisabledを確認する。続いてLambda②実行とGroup processing leaseが終了するまでquiesceし、その後DynamoDBの強整合状態を判定する。`ENQUEUED/PROCESSING`は`BLOCKING -> BLOCKED_RECORDED`へ進める。すでに`COMPLETE`ならUATを再呼出しせず完了versionを保持してGroupをblocked隔離する。矛盾状態、台帳読取失敗、quiesce失敗ではsourceをACKしない。masked failure recordを保存し、failure queue送信と`sourceAckReady`を確認した場合だけDLQ messageを終端ACKする。
-- AppConfig invalid時、Lambda②はUAT I/Oを行わずmain ESMのdisableを要求してbatch itemをfailedとして返す。Lambda③ guard/watchdogがDisabled状態を最大30秒確認する。Disabledを確認できない、guardが失敗、またはin-flight処理を終了できない場合はCritical通知し、operatorがUAT ALB ingressを拒否する。自動停止成功とは扱わない。
-- Stale processing leaseはcontrol rowの`GSI1PK=lease#00..15`, `GSI1SK=leaseUntilEpochMs`をLambda③が16 shard Queryで探索する。GSIは候補検索だけに使い、base row強整合Getと条件付き更新で期限/stateを再確認する。Schedulerが1分精度のため、stale lease停止時間に60秒保証を置かず実測する。
+- AppConfig invalid時、Lambda②はUAT I/Oを行わず、対象main ESMのdisableを要求し、timeout 30秒以内に`Disabling -> Disabled`を最大20秒確認する。確認できない場合はbatch itemをfailedとして返しCritical通知する。再配信が5回に達してDLQへ移動した場合はLambda⑤ guardがquiesceを行う。UAT停止を確認できない、guard失敗、またはin-flight処理を終了できない場合はoperatorがUAT ALB ingressを拒否する。自動停止成功とは扱わない。
+- Stale processing leaseはcontrol rowの`GSI1PK=lease#00..15`, `GSI1SK=leaseUntilEpochMs`をLambda⑤が16 shard Queryで探索する。GSIは候補検索だけに使い、base row強整合Getと条件付き更新で期限/stateを再確認する。Schedulerが1分精度のため、stale lease停止時間に60秒保証を置かず実測する。
 - `uat-mirror.fifo`、`uat-mirror-failure.fifo`、`uat-mirror-dlq.fifo`の用途/本文/ACKは[SQS message契約](sqs-message.md)で定義する。failure queueはoperator専用で自動consumerを置かない。再送はfailure recordから独立Roleを持つLambda④専用aliasをdirect Invokeし、成功後にoperatorがfailure queue sourceをDeleteMessageする。main FIFOへの再投入はしない。
 
-Queue retentionの80%（11.2日）をWarning、90%（12.6日）またはqueue固有のdrain ETAが残存期間を超える場合をCriticalとする。Main queue、DLQ、failure queueのdrain ETAは別々に計算する。一定の同一計測窓で到着率を`λ`、終端ACK率を`μ`、現在の未処理数を`N`として、`N`はVisible + NotVisible + Delayedを含める。`μ > λ`の場合だけ`ETA=N/(μ-λ)`とする。`N=0`ならETA=0、`μ <= λ`ならETAは無限大（減少見込みなし）とする。Main queueの到着率はSQS登録成功数、終端ACK率は通常成功ACKとfailure queueへの確実な隔離後に元Main messageをACKした数をsource messageあたり一度だけ数える。DLQの到着率はredrive数、終端ACK率はguardが隔離記録を確定してDLQ sourceをACKした数とする。Failure queueの到着率は隔離message数、終端ACK率はoperatorが解決を完了してfailure sourceを削除した数とする。failure queueへのSendMessage成功をMainとfailure queue双方の終端率へ加算して二重計上しない。ESM Disabled、Concurrency=0、または終端ACK率が到着率以下ならETAは無限大と扱う。計測窓、queue depth、到着/終端ACK率はqueueごとに記録する。
+Queue retentionの80%（11.2日）をWarning、90%（12.6日）またはqueue固有のdrain ETAが残存期間を超える場合をCriticalとする。Main queue、DLQ、failure queueのdrain ETAは別々に計算する。一定の同一計測窓で到着率を`λ`、終端ACK率を`μ`、現在の未処理数を`N`として、`N`はVisible + NotVisible + Delayedを含める。計算順は`N=0 => ETA=0`、それ以外で`μ <= λ => ETA=∞`、それ以外は`ETA=N/(μ-λ)`とする。空キューは到着率/処理率にかかわらずETA 0であり、非空で純減しないqueueは∞とする。Main queueの到着率はSQS登録成功数、終端ACK率は通常成功ACKとfailure queueへの確実な隔離後に元Main messageをACKした数をsource messageあたり一度だけ数える。DLQの到着率はredrive数、終端ACK率はguardが隔離記録を確定してDLQ sourceをACKした数とする。Failure queueの到着率は隔離message数、終端ACK率はoperatorが解決を完了してfailure sourceを削除した数とする。failure queueへのSendMessage成功をMainとfailure queue双方の終端率へ加算して二重計上しない。ESM Disabled、Concurrency=0、または終端ACK率が到着率以下ならETAは無限大と扱う。ただし`N=0`を常に優先する。計測窓、queue depth、到着/終端ACK率はqueueごとに記録する。
 
 ## 3. ログ・Correlation ID
 
@@ -80,3 +82,10 @@ fields @timestamp, level, stage, environment, routeTemplate, errorType, duration
 ```
 
 本文検索を前提にしない。Correlation IDごとの欠損判定は、Relay/Direct Prod accepted、SQS sent、UAT received/outcome、failure record、intentional stopのイベント集合で行う。
+
+## 6. AWS公式仕様
+
+- SQS event sourceの`MaximumConcurrency`有効範囲は2〜1000: [Lambda ScalingConfig](https://docs.aws.amazon.com/lambda/latest/api/API_ScalingConfig.html)
+- SQS source visibility timeoutはLambda timeoutの6倍以上を推奨し、redrive `maxReceiveCount`は5以上を推奨: [SQS event source configuration](https://docs.aws.amazon.com/lambda/latest/dg/services-sqs-configure.html)
+- Lambda async invocationはthrottle/system error時にevent ageまで再試行し、破棄eventはOnFailure destinationへ送れる: [Asynchronous invocation errors](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-error-handling.html)、[Retaining failed invocation records](https://docs.aws.amazon.com/lambda/latest/dg/invocation-async-retain-records.html)
+- `AsyncEventAge`と`AsyncEventsDropped`の監視対象: [Lambda async metrics](https://docs.aws.amazon.com/lambda/latest/dg/monitoring-metrics-types.html)

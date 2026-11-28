@@ -6,9 +6,10 @@
 
 ## 現在の作業
 
-- Phase 0設計の独立レビューで見つかった順序契約、DLQ再開条件、Scheduler検知時間、IAM/VPCE、コスト計算の不整合を修正する。
-- 正規仕様と各設計書・Runbook・受入テストの対応を横断確認し、修正後の同一差分を独立レビューへ再提出する。
-- Critical/Highがないこと、実施していないテストが未実施として記録されていることを確認後、既存PR #1へ反映する。
+- 直近の6役レビューで指摘されたSQS MaximumConcurrency、DLQ visibility timeout、probeとguardの競合、Prod/UAT OpenAPI境界、phone token長、OIDC、Bearer rotation、コスト表記、トレーサビリティ、受入条件を一括修正する。
+- AWS公式仕様を根拠に設定値を確定し、正本から受入台帳・設計書・Runbook・整合性表へ一方向に照合する。
+- 静的整合性確認の後、固定したcommitの完全な差分を独立レビューへ渡す。レビュー対象SHA、担当範囲、指摘、処置、再レビューSHAを記録する。
+- Critical/Highがなく、残すMediumに根拠と対応方針があること、実施していない試験が未実施と記録されていることを確認後、既存PR #1へ反映する。
 - Phase 1実装、AWSリソース作成、AWS上の負荷/障害試験は行わない。
 
 ## 完了条件
@@ -30,7 +31,7 @@
 | 3 | auth/TLS/DNS設計承認 | Private API、Lambda①、Prod同期、contract test |
 | 4 | Phase 3 contract、Red test | UAT、mask、SQS FIFO、Lambda②、DLQ、idempotencyのGreen証跡 |
 | 5 | security/SRE review | AppConfig、metrics、alarms、Dashboard、runbook、alarm test |
-| 6 | AWS実験承認、RTO計測計画 | Lambda③、Scheduler、CloudWatch metric health check、failover/failback実測 |
+| 6 | AWS実験承認、RTO計測計画 | Lambda③ health probe、Lambda⑤ DLQ guard、Scheduler、CloudWatch metric health check、failover/failback実測 |
 | 7 | production Environment approval | OIDC、ECR、CDK deploy、ECS/Lambda rollback、TC-031同一image digest昇格の検証 |
 | 8 | AWS負荷/障害試験承認 | E2E、performance、resilience、security/SRE/cost review |
 | 9 | TC-001〜035の全結果 | 報告、残課題、削除、docs final。未実施は完了扱いにしない |

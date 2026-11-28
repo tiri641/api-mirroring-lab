@@ -56,9 +56,9 @@ ALBは基本時間とLCUを分けている。ALBは時間とLCUで課金され�
 | CloudWatch standard alarms | 25 alarm metrics × $0.10/alarm-month | $2.50 | 掲載単価例。composite alarm等は別 |
 | Route 53 Private Hosted Zone | 1 zone × $0.50/month | $0.50 | AWS掲載単価。health check課金は構成をPrice Listで確認 |
 | API Gateway REST | 10,000 requests × $3.50/millionの計算例 | $0.035 | 掲載例。東京単価・PrivateLinkは別確認 |
-| その他API/使用量 | Lambda①〜④、SQS（mirror/DLQ/failure/health-checker queues）、AppConfig、DynamoDB、SNS、Scheduler、CloudWatch Logs/Insights、RDS storage/backup、ECR、S3、転送、dashboard | 未価格化 | Tokyo現行単価・保持量が未確定。上記小計に含めない |
+| その他API/使用量 | Lambda①〜⑤、SQS（mirror/DLQ/failure/health-checker queues）、AppConfig、DynamoDB、SNS、Scheduler、CloudWatch Logs/Insights、RDS storage/backup、ECR、S3、転送、dashboard | 未価格化 | Tokyo現行単価・保持量が未確定。上記小計に含めない |
 
-確認できた上記4つの月額保持費（Secrets、metrics、alarms、Hosted Zone）は$17.20。API Gatewayの例を加えた確認済み額は$17.235だが、**総額ではない**。custom metricsは発行時間に応じた按分課金、Secrets/alarms/zoneはリソースを残す期間に応じた課金となる。CloudWatchの無料枠・新規アカウントcreditは計算から除外し、利用できる場合の値引きとして扱う（[CloudWatch料金](https://aws.amazon.com/cloudwatch/pricing/)、[Secrets Manager料金](https://aws.amazon.com/secrets-manager/pricing/)、[Route 53料金](https://aws.amazon.com/route53/pricing/)、[API Gateway料金](https://aws.amazon.com/api-gateway/pricing/)）。
+掲載している計画単価を使った上記4つの月額保持費の算術小計（Secrets、metrics、alarms、Hosted Zone）は$17.20。API Gatewayの例を加えた計画入力による算術小計は$17.235だが、**総額ではない**。custom metricsは発行時間に応じた按分課金、Secrets/alarms/zoneはリソースを残す期間に応じた課金となる。CloudWatchの無料枠・新規アカウントcreditは計算から除外し、利用できる場合の値引きとして扱う（[CloudWatch料金](https://aws.amazon.com/cloudwatch/pricing/)、[Secrets Manager料金](https://aws.amazon.com/secrets-manager/pricing/)、[Route 53料金](https://aws.amazon.com/route53/pricing/)、[API Gateway料金](https://aws.amazon.com/api-gateway/pricing/)）。
 
 ### 稼働パターン
 
@@ -76,7 +76,7 @@ ALBとInterface EndpointはECS/RDSを停止しただけでは時間課金が止�
 
 ### 常時稼働の計画幅
 
-確認済みの稼働中固定費$283.04〜300.32に、Secrets/metrics/alarms/PHZ/API Gateway例の既知費$17.235を加えると$300.28〜317.56/月（約45,041〜47,633円、税・未価格化分を除く）。設計上の20%予備費を適用した計画入力は$360.33〜381.07（約54,050〜57,160円）だが、これは**RDS storage等を含む完全な総額ではなく、上限値でもない**。先行版の$12〜22 variable-cost placeholderと53,110〜58,020円の「総額」表示は廃止する。最終値は東京の現行料金をCalculatorで確定し、未価格化項目と税を加えてから提示する。
+計画入力による算術小計の稼働中固定費$283.04〜300.32に、Secrets/metrics/alarms/PHZ/API Gateway例の既知費$17.235を加えると$300.28〜317.56/月（約45,041〜47,633円、税・未価格化分を除く）。設計上の20%予備費を適用した計画入力は$360.33〜381.07（約54,050〜57,160円）だが、これは**RDS storage等を含む完全な総額ではなく、上限値でもない**。先行版の$12〜22 variable-cost placeholderと53,110〜58,020円の「総額」表示は廃止する。最終値は東京の現行料金をCalculatorで確定し、未価格化項目と税を加えてから提示する。
 
 ### HA比較（未承認、概算）
 

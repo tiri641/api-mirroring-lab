@@ -41,10 +41,11 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 | Lambda① | auth gate、prod同期転送、mask、AppConfig判定、SQS送信、構造化ログ | 本番応答を優先。mask/SQS失敗はUATだけ欠損 |
 | SQS FIFO | UATバッファ、MessageGroup単位の順序、DLQ | UAT障害時も本番から隔離 |
 | Lambda② | UAT認証付与、HTTP分類/再試行、failure queue、メトリクス | 永久失敗を隔離。重複はDBで吸収 |
-| Lambda④ | 承認済みのfailure recordだけを同期replayし、UAT結果を台帳へ記録 | Lambda②と実行Roleを分離し、SQS受信/送信/削除やESM操作を許可しない |
-| Lambda③ | Primary/Secondary個別probe、メトリクス、Lambda②異常時の対象ESM guard | probe/control-path障害時は両metric欠測でSecondary選択を保証できない。guardは対象ESM ARNだけをDisabledにする |
-| Health-check failure queue | Scheduler delivery/Lambda③ execution failureの非PII eventを受けるStandard queue | 1件以上でCritical通知。自動DNS切替の代わりとは扱わない |
-| EventBridge Scheduler | 1分ごとのLambda③ probe起動。delivery retryなし、event age 60秒 | failure queueとheartbeat alarmで起動/実行失敗を可視化 |
+| Lambda④ | 承認済みのfailure recordだけを同期replayし、UAT結果を台帳へ記録 | Lambda②/⑤と実行Roleを分離し、SQS受信/送信/削除やESM操作を許可しない |
+| Lambda③ | Primary/Secondary個別TLS probeとhealth metric発行 | probe/control-path障害時は両metric欠測でSecondary選択を保証できない。SQS/DynamoDB/ESM操作や業務Secretを持たない |
+| Lambda⑤ | DLQ guard、stale lease sweep、main ESM停止、failure recordの永続化 | 共有DynamoDB lockで直列化し、DLQ itemのACK前にsourceAckReadyを確認。UAT/Prod APIへ直接接続しない |
+| Health-check failure queue | Scheduler delivery、Lambda③ probe、Lambda⑤ scheduled sweepの失敗eventを受けるStandard queue | 1件以上でCritical通知。自動DNS切替の代わりとは扱わない |
+| EventBridge Scheduler | 1分ごとにLambda③ probeとLambda⑤ stale lease sweepを起動。delivery retryなし、event age 60秒 | failure queueとheartbeat alarmで起動/実行失敗を可視化 |
 | MirrorCircuitState | route単位のSQS enqueue circuit breakerと、キャッシュなしで読むGlobal PII emergency latchをDynamoDBで共有 | 状態ストア取得/更新失敗はfail-closedでSQS登録を止め、Prod応答を継続 |
 | MirrorFailureRecords | SQS送信失敗・DLQ guard時のマスキング済み再送envelope、HMAC requestId由来failureRecordId、failureDeliveryStateを14日保持 | raw PIIは保存せず、`sourceAckReady`とESM Disabledを確認してからsource/DLQを終端ACK |
 | Service B | 本番/UAT共通CRUD、認証、業務処理 | UAT障害はSQSへ滞留/隔離 |
@@ -141,7 +142,8 @@ flowchart LR
       R[Lambda① Relay]
       F[Lambda② Forwarder]
       MREPLAY[Lambda④ Manual Replayer]
-      H[Lambda③ Health]
+      H[Lambda③ Health probe]
+      G[Lambda⑤ DLQ guard / lease watchdog]
       EP[AWS service endpoints]
     end
     subgraph M[AWS managed services]
@@ -186,6 +188,7 @@ flowchart LR
     MREPLAY -->|VPC Peering: UAT only| ALBU
     R --> EP
     F --> EP
+    G --> EP
     H -->|diagnostic probes| VPCE
     H -->|direct prod probe| ALBP
     HC -->|RelayPrimaryProbe + ProdDirectProbe| DNS
@@ -193,7 +196,7 @@ flowchart LR
     APP -.-> F
     APP -.-> MREPLAY
     Q -.-> DLQ
-    DLQ -->|failed item event / group block| H
+    DLQ -->|failed item event / group block| G
     F -.-> FQ
     F -.-> GB
     FQ -->|masked failure reference| OP
@@ -202,12 +205,14 @@ flowchart LR
     MREPLAY -.-> MF
     R -.-> MF
     F -.-> MF
-    H -.-> GB
-    H -.-> MF
+    G -.-> GB
+    G -.-> MF
     R -.-> MC
     SCH --> H
+    SCH --> G
     SCH -.-> HFQ
     H -.-> HFQ
+    G -.-> HFQ
     CW[CloudWatch Alarms] --> SNS
 ```
 
@@ -224,6 +229,7 @@ flowchart TB
   L1[Lambda① SG] --> P1
   L2[Lambda② SG] --> U1
   L4[Lambda④ SG] --> U1
+  L5[Lambda⑤ SG] --> C1
   SA[Service A SG] --> C1
   DB1[RDS Prod SG] -->|only Prod ECS SG:5432| P1
   DB2[RDS UAT SG] -->|only UAT ECS SG:5432| U1
