@@ -51,7 +51,7 @@ Architect、Security、SRE、Cost、Code/QAを独立コンテキストで再起�
 - UAT buffer-onlyと完全停止をflag/ESMの状態として分離し、手動再送のdeduplication IDとGroup保留を固定した。
 - OIDCのUAT/Production `sub`、Action SHA固定、`iam:PassRole`/`PassedToService`/digest制約を追加した。
 - Fault Injectionを専用検証アカウントへ限定し、同一アカウントlab Role方式を除外した。
-- 受入テストTC-029/030、TC-028のPhase 9ゲート、トレーサビリティ、コストの保守的な月額55,500〜58,200円計画値を追加した。
+- 受入テストTC-029/030、TC-028のPhase 9ゲート、トレーサビリティ、旧コスト試算を追加した。55,500〜58,200円という旧計画値は後続の構成・費用再計算で撤回済み。現行値は[コスト見積](../cost/estimate.md)の約54,050〜57,160円/月（未価格化費用を含まない計画値）を参照する。
 
 二次レビュー時点の指摘は、設計修正後に同じ5役で再確認する。AWS実環境、CDK、テスト、RTO、最新価格はPhase 1以降の実測対象であり、未実施を成功扱いにしない。
 

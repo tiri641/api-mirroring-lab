@@ -56,7 +56,7 @@ ALBは基本時間とLCUを分けている。ALBは時間とLCUで課金され�
 | CloudWatch standard alarms | 25 alarm metrics × $0.10/alarm-month | $2.50 | 掲載単価例。composite alarm等は別 |
 | Route 53 Private Hosted Zone | 1 zone × $0.50/month | $0.50 | AWS掲載単価。health check課金は構成をPrice Listで確認 |
 | API Gateway REST | 10,000 requests × $3.50/millionの計算例 | $0.035 | 掲載例。東京単価・PrivateLinkは別確認 |
-| その他API/使用量 | Lambda、SQS（mirror/DLQ/failure/health-checker queues）、AppConfig、DynamoDB、SNS、Scheduler、CloudWatch Logs/Insights、RDS storage/backup、ECR、S3、転送、dashboard | 未価格化 | Tokyo現行単価・保持量が未確定。上記小計に含めない |
+| その他API/使用量 | Lambda①〜④、SQS（mirror/DLQ/failure/health-checker queues）、AppConfig、DynamoDB、SNS、Scheduler、CloudWatch Logs/Insights、RDS storage/backup、ECR、S3、転送、dashboard | 未価格化 | Tokyo現行単価・保持量が未確定。上記小計に含めない |
 
 確認できた上記4つの月額保持費（Secrets、metrics、alarms、Hosted Zone）は$17.20。API Gatewayの例を加えた確認済み額は$17.235だが、**総額ではない**。custom metricsは発行時間に応じた按分課金、Secrets/alarms/zoneはリソースを残す期間に応じた課金となる。CloudWatchの無料枠・新規アカウントcreditは計算から除外し、利用できる場合の値引きとして扱う（[CloudWatch料金](https://aws.amazon.com/cloudwatch/pricing/)、[Secrets Manager料金](https://aws.amazon.com/secrets-manager/pricing/)、[Route 53料金](https://aws.amazon.com/route53/pricing/)、[API Gateway料金](https://aws.amazon.com/api-gateway/pricing/)）。
 
@@ -89,11 +89,11 @@ PrivateLinkはendpoint時間と処理GB、NAT Gatewayはgateway時間・処理GB
 | 案 | 固定時間課金の比較単位 | 20GiB/月の処理料 | 主なトレードオフ |
 |---|---:|---:|---|
 | Endpoint、1 AZ | 16 × $0.014/h = $161.28/月 | 約$0.20 | AWSサービス宛先に限定。一般Internet egressなし |
-| NAT、1 AZ/VPC | 3 × ($0.062 NAT + $0.005 IPv4)/h = $144.72/月 | 約$1.24（$0.062/GB仮置き） | 外部宛先へ広いegress経路。AZ跨ぎ転送に注意 |
+| NAT、1 AZ/VPC | 3 × ($0.062 NAT + $0.005 IPv4)/h = $144.72/月 | 約$1.24（$0.062/GB仮置き）+ standard data transfer未価格化 | 外部宛先へ広いegress経路。AZ跨ぎ転送に注意 |
 | Endpoint、2 AZ | 32 × $0.014/h = $322.56/月 | 約$0.20 | endpoint AZ冗長化 |
-| NAT、2 AZ/VPC | 6 × ($0.062 NAT + $0.005 IPv4)/h = $289.44/月 | 約$1.24（同上） | NAT冗長化。Internet egress可能性とEIP管理 |
+| NAT、2 AZ/VPC | 6 × ($0.062 NAT + $0.005 IPv4)/h = $289.44/月 | 約$1.24（同上）+ standard data transfer未価格化 | NAT冗長化。Internet egress可能性とEIP管理 |
 
-上記の東京単価は計画用の仮定で、取得済みのAWS Calculator結果ではない。NATの台数は可用性を揃えた1台/AZ比較であり、1台だけを複数AZから共有する案はクロスAZ転送と障害範囲を別計算する。今回の第一案は、AWSサービスだけへ接続するInterface/Gateway Endpointであり、単価と転送量をPrice Listで再確認してから承認する。
+上記の東京単価は計画用の仮定で、取得済みのAWS Calculator結果ではない。NATの台数は可用性を揃えた1台/AZ比較であり、1台だけを複数AZから共有する案はクロスAZ転送と障害範囲を別計算する。NAT案の標準データ転送料金は宛先・転送量が未確定のため未価格化であり、表の固定費・処理料小計に含まない。今回の第一案は、AWSサービスだけへ接続するInterface/Gateway Endpointであり、単価と転送量をPrice Listで再確認してから承認する。
 
 ## 5. Budgets・停止後の費用
 

@@ -16,7 +16,7 @@
 | `name` | `masked_name_<hmac32>` | 文字種に依存するバリデーションはUAT契約で確認 |
 | `email` | `u_<hmac32>@masked.invalid` | RFC形式を維持 |
 | `phone` | `+81` + HMAC由来の数字列 | 電話番号形式が必要な場合のpolicy |
-| `address` | `masked_address_<hmac16>` | 原文を保存しない |
+| `address` | `masked_address_<hmac32>` | 原文を保存しない。少なくとも128 bitを保持 |
 | user/external ID | `hmac32` | path/body/queryで同じ正規化。表示用prefixは付けない |
 | Authorization | 削除 | Lambda②がUAT専用Secretを付与 |
 | URL query/path | policyで指定されたparameterだけHMAC | 個人情報を含むURLをログ出力しない |
@@ -45,7 +45,7 @@ Lambda②はUAT I/O前にGroupが`BLOCKED`でないこと、message sequence rec
 
 ### DLQ guard再実行とfailure delivery
 
-DLQ guardの順序は (1) main ESMをDisabledにし、(2) Lambda②の既存実行が終了するまで新規UAT I/Oを許可せずquiesce状態を記録し、(3) base rowの強整合状態を確認して処理する。sequenceが`ENQUEUED`/`PROCESSING`なら`BLOCKING -> BLOCKED_RECORDED`へ進める。すでに`COMPLETE`ならUATを再呼出しせず、その完了版数を保持したままGroupを`BLOCKED_RECORDED`にして監査対象へ隔離する。すでに`BLOCKED_RECORDED`なら同一failureRecordIdを再利用する。矛盾状態、sequence不一致、強整合読み取り失敗時は成功応答しない。(4) `MirrorFailureRecords`へmasked envelopeをPut-if-absentし、既存ならfailureRecordIdとpayload digestを照合、(5) failure queueへdeterministic `failureRecordId`でSendMessage、(6) 台帳状態を`pending -> sent -> sourceAckReady`へ条件付き更新する。guard用Event Source MappingはMaximumConcurrency=1、Lambda③のReservedConcurrencyは2とし、Scheduler probeとguardを有限並列化する。各呼出しは同じfailureRecordIdで冪等に再試行できる。SendMessage後・状態更新前のクラッシュでは重複failure messageがあり得るため、operator workflowは同IDをconditional claimして副作用を一度だけ実行する。`sourceAckReady`、ESM Disabled、Lambda②処理quiescedを確認できた場合だけDLQ event sourceへ成功応答し、それ以外はfailed itemとして保持する。
+DLQ guardの順序は (1) main ESMをDisabledにし、(2) Lambda②の既存実行が終了するまで新規UAT I/Oを許可せずquiesce状態を記録し、(3) base rowの強整合状態を確認して処理する。sequenceが`ENQUEUED`/`PROCESSING`なら`BLOCKING -> BLOCKED_RECORDED`へ進める。すでに`COMPLETE`ならUATを再呼出しせず、その完了版数を保持したままGroupを`BLOCKED_RECORDED`にして監査対象へ隔離する。すでに`BLOCKED_RECORDED`なら同一failureRecordIdを再利用する。矛盾状態、sequence不一致、強整合読み取り失敗時は成功応答しない。(4) `MirrorFailureRecords`へmasked envelopeをPut-if-absentし、既存ならfailureRecordIdとpayload digestを照合、(5) failure queueへdeterministic `failureRecordId`でSendMessage、(6) 台帳状態を`pending -> sent -> sourceAckReady`へ条件付き更新する。guard用Event Source MappingはMaximumConcurrency=1、Lambda③のReservedConcurrencyは3とし、1分Scheduler・90秒timeoutで最大2つのprobeが重なる状況でもguardに実行枠を残す。各呼出しは同じfailureRecordIdで冪等に再試行できる。SendMessage後・状態更新前のクラッシュでは重複failure messageがあり得るため、operator workflowは同IDをconditional claimして副作用を一度だけ実行する。`sourceAckReady`、ESM Disabled、Lambda②処理quiescedを確認できた場合だけDLQ event sourceへ成功応答し、それ以外はfailed itemとして保持する。
 
 ### 緊急PII停止と送信前検証
 

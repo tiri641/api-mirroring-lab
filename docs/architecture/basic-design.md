@@ -11,7 +11,7 @@
 - Interface Endpointは1AZ配置とし、AZ障害時のAWS API到達性は保証しない。
 - RDS Multi-AZ、Endpointの2AZ冗長化、Private CA、NAT Gatewayは今回の検証プロファイルに含めない。
 
-この構成はsingle-AZの検証用最小構成であり、ALB以外の処理層は1 AZ、ECSは各service 1 taskのため、可用性要件AV-001を満たす本番構成ではない。TC-002ではhealth-check pathを保ったRelay Lambda/API統合のservice-level failureに限りRTOを記録する。AZ全停止を含むHA達成判定は独立したHA profileで行い、この構成の測定結果には`profile=lab-constrained`と障害範囲を付ける。
+この構成はsingle-AZの検証用最小構成であり、ALB以外の処理層は1 AZ、ECSは各service 1 taskのため、可用性要件AV-001を満たす本番構成ではない。TC-002ではhealth-check control pathを保ったRelay Lambda/API統合のservice-level failureに限りRTOを記録し、復旧判定には認証済みの保護されたuser GETを使う。AZ全停止を含むHA達成判定は独立したHA profileで行い、この構成の測定結果には`profile=lab-constrained`と障害範囲を付ける。
 
 ## 1. 推奨構成
 
@@ -41,6 +41,7 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 | Lambda① | auth gate、prod同期転送、mask、AppConfig判定、SQS送信、構造化ログ | 本番応答を優先。mask/SQS失敗はUATだけ欠損 |
 | SQS FIFO | UATバッファ、MessageGroup単位の順序、DLQ | UAT障害時も本番から隔離 |
 | Lambda② | UAT認証付与、HTTP分類/再試行、failure queue、メトリクス | 永久失敗を隔離。重複はDBで吸収 |
+| Lambda④ | 承認済みのfailure recordだけを同期replayし、UAT結果を台帳へ記録 | Lambda②と実行Roleを分離し、SQS受信/送信/削除やESM操作を許可しない |
 | Lambda③ | Primary/Secondary個別probe、メトリクス、Lambda②異常時の対象ESM guard | probe/control-path障害時は両metric欠測でSecondary選択を保証できない。guardは対象ESM ARNだけをDisabledにする |
 | Health-check failure queue | Scheduler delivery/Lambda③ execution failureの非PII eventを受けるStandard queue | 1件以上でCritical通知。自動DNS切替の代わりとは扱わない |
 | EventBridge Scheduler | 1分ごとのLambda③ probe起動。delivery retryなし、event age 60秒 | failure queueとheartbeat alarmで起動/実行失敗を可視化 |
@@ -139,6 +140,7 @@ flowchart LR
       VPCE[execute-api Interface VPCE]
       R[Lambda① Relay]
       F[Lambda② Forwarder]
+      MREPLAY[Lambda④ Manual Replayer]
       H[Lambda③ Health]
       EP[AWS service endpoints]
     end
@@ -167,6 +169,7 @@ flowchart LR
     SNS[SNS alerts]
     DLQ[(SQS DLQ)]
     FQ[(SQS failure queue)]
+    OP[DLQ operator]
     GB[(MirrorGroupBlocks)]
     MC[(MirrorCircuitState)]
     MF[(MirrorFailureRecords)]
@@ -180,6 +183,7 @@ flowchart LR
     R -->|VPC Peering| ALBP --> BP --> DBP
     R --> Q --> F
     F -->|VPC Peering| ALBU --> BU --> DBU
+    MREPLAY -->|VPC Peering: UAT only| ALBU
     R --> EP
     F --> EP
     H -->|diagnostic probes| VPCE
@@ -187,10 +191,15 @@ flowchart LR
     HC -->|RelayPrimaryProbe + ProdDirectProbe| DNS
     APP -.-> R
     APP -.-> F
+    APP -.-> MREPLAY
     Q -.-> DLQ
     DLQ -->|failed item event / group block| H
     F -.-> FQ
     F -.-> GB
+    FQ -->|masked failure reference| OP
+    OP -->|failureRecordId + attemptId| MREPLAY
+    MREPLAY -.-> GB
+    MREPLAY -.-> MF
     R -.-> MF
     F -.-> MF
     H -.-> GB
@@ -214,6 +223,7 @@ flowchart TB
   P1 -.-x U1
   L1[Lambda① SG] --> P1
   L2[Lambda② SG] --> U1
+  L4[Lambda④ SG] --> U1
   SA[Service A SG] --> C1
   DB1[RDS Prod SG] -->|only Prod ECS SG:5432| P1
   DB2[RDS UAT SG] -->|only UAT ECS SG:5432| U1

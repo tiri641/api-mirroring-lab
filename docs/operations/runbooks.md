@@ -17,7 +17,7 @@
 - Primaryだけの障害ならSecondaryへ切替え、サービスAの新規TCPでBearer付き非破壊APIのprod応答を確認する。Service B側の認証結果も記録する。
 - Secondaryも不健全ならDNS切替では復旧しない。本番サービス障害としてService B/ECS/RDSを調査。
 - 既存TCP/Keep-Aliveは移送されない。RTO証跡に含める。
-- RTO測定は同一Common VPCの固定テストクライアントとAmazonProvidedDNS Resolverを使い、障害注入時刻、Health Check unhealthy時刻、DNS回答変更時刻、各ResolverでのPrimary/Secondary回答、TCP接続時刻、Bearer付き`GET /health`のHTTP 200時刻をUTCで記録する。新規TCPを1秒間隔で最大300秒、連続3回HTTP 200かつ業務非破壊応答で復旧と判定し、既存Keep-Aliveは使用しない。
+- RTO測定は同一Common VPCの固定テストクライアントとAmazonProvidedDNS Resolverを使い、障害注入時刻、Health Check unhealthy時刻、DNS回答変更時刻、各ResolverでのPrimary/Secondary回答、TCP接続時刻、Service Aと同じBearerと合成UUID v4 `X-Request-ID`で保護された`GET /users/{syntheticId}`のHTTP 200時刻をUTCで記録する。fixtureは事前作成した合成ユーザーIDに限定し、レスポンスbodyを破棄し、body/ID/tokenをログや証跡へ保存しない。新規TCPを1秒間隔で最大300秒、連続3回HTTP 200で復旧と判定し、既存Keep-Aliveは使用しない。公開`/health`は認証を要求しないため、認証互換性のRTO判定には使わない。
 
 ## フェイルバック
 
@@ -31,8 +31,8 @@
 1. `correlationId`, opaque `requestId`, `idempotencyKey`, `resourceKey`, failureTypeを確認する。
 2. 原因が除去され、現行schema/masking key epochと互換であることを確認する。
 3. main ESMをDisabledにし、Lambda② ConcurrentExecutions=0、in-flight=0を確認する。状態不明なら再送しない。
-4. `MirrorGroupBlocks`のGroup partition、UAT version/tombstone、`lastCompletedSequence`、対象failure recordを照合する。対象sequenceが次の期待sequenceであることを確認する。より新しい版数がUATに存在する場合は再送しない。main queueに後続sequenceが存在してもESM停止中は保持し、replayの後に通常順序で処理する。
-5. 承認されたoperator Roleで`manualReplayState=READY`、固定`failureRecordId`、一意`attemptId`を条件付き記録し、masked envelope本文をCLIへ出さずLambda② replay aliasへ`RequestResponse` invokeする。Lambda②はDBからenvelopeを取得し、Group BLOCKEDのまま対象sequenceだけを処理する。再送は同じIdempotency-Keyを使い、main FIFOへ新たなmessageを送らない。
+4. `MirrorGroupBlocks`のGroup partition、UAT version/tombstone、`lastCompletedSequence`、対象failure recordを照合する。sequenceが既に`COMPLETE`の場合は再送せず、UAT業務結果/版数と台帳を照合して`RESOLVED_NO_REPLAY`へ監査付き条件更新し、Groupを条件付き解除する。failure sourceを監査後に削除してmain ESMを再開する。sequenceが未完了なら対象sequenceが次の期待sequenceであることを確認し、より新しい版数がUATに存在する場合は再送しない。main queueに後続sequenceが存在してもESM停止中は保持し、replayの後に通常順序で処理する。
+5. 未完了sequenceだけ、承認されたoperator Roleで`manualReplayState=READY`、固定`failureRecordId`、一意`attemptId`を条件付き記録し、masked envelope本文をCLIへ出さずLambda④ replay aliasへ`RequestResponse` invokeする。Lambda④はDBからenvelopeを取得し、Group BLOCKEDのまま対象sequenceだけを処理する。再送は同じIdempotency-Keyを使い、main FIFOへ新たなmessageを送らない。Lambda④の実行Roleはqueue受信/送信/削除およびESM操作を持たない。
 6. UAT結果/版数とMirrorGroupBlocksのCOMPLETE、failure record状態を確認する。failure queue原文は監査済みの状態遷移後にoperator toolからDeleteMessageし、bodyを端末へ表示しない。SQS削除結果が不明なら削除を再試行せず状態を照合する。Groupは`releaseAuditId`付き条件付き更新で解除するまでBLOCKEDを維持し、最後にmain ESMを再開する。
 7. 失敗または結果不明ならGroupを解除せずfailure queueを保全する。1 record最大3回、Group再開round最大3回を超えたら停止・エスカレーションする。再送結果と判断理由をCloudTrail/DynamoDB audit fieldsへ残す。
 

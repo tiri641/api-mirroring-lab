@@ -2,15 +2,15 @@
 
 Phase 1でService Aの直接連携を作る前に採用し、直接連携のベースライン確認後に契約digestとともに固定する。ここに記す`ETag`/`If-Match`は通常のCRUDの楽観ロック契約であり、中継・UAT・ミラーリングの実装をService Aへ追加するものではない。
 
-公開Prod契約のmachine-readable sourceは[OpenAPI 3.1](./service-b-v1.openapi.yaml)。UATは同じ業務契約を実装し、内部の署名済み`X-Mirror-Lease`がある場合だけ32桁opaque resource IDと64桁opaque Idempotency-Keyを追加で受け付ける。
+公開Prod契約のmachine-readable sourceは[OpenAPI 3.1](./service-b-v1.openapi.yaml)。ProdとService AはUUID v4のresource IDを使う。UATは同じ業務契約を実装し、内部の署名済み`X-Mirror-Lease`がある場合だけ32桁opaque resource IDと64桁opaque Idempotency-Keyを追加で受け付ける。
 
 ## 認証・共通ヘッダー
 
 - 全業務APIは`Authorization: Bearer <token>`を要求する。Service AはProd client Bearerを使用する。Prod/UATは環境別のSHA-256 verifierで検証する。
 - Service Aは変更系APIごとにUUID v4の`Idempotency-Key`を付け、同一操作のHTTP retryでは再利用する。ProdはUUID v4 keyを保存する。RelayはUAT message用にkeyをHMAC化し、Lambda②はopaque値をそのまま転送する。UAT Service Bは署名済み`X-Mirror-Lease`が有効な場合だけ64桁hexのopaque keyを受け付ける。直接のService A形式のkeyと内部opaque keyを混同しない。同一key・同一request hashは保存済み結果を返し、異なるhashは409。
 - `X-Request-ID`はService Aが生成する必須UUID v4。論理操作のHTTP retryでは同一値を再利用する。Relay経由では同値をProd Service Bへ転送する。これをCorrelation IDとして各環境のstructured logへ記録する。
-- pathのuser IDはUUID v4。氏名、メールアドレスなどのPIIをIDに使わない。
-- `X-Mirror-Lease`はUAT転送時にLambda②が付与する内部ヘッダーであり、Service Aから受け付けない。Service B共通コードはProdで拒否し、UATで署名・期限・sequenceを検証する。UATでopaque Idempotency-Keyを受け付ける条件もこの検証済みleaseとする。
+- Prodのpath/body user IDはUUID v4。氏名、メールアドレスなどのPIIをIDに使わない。UATは有効なmirror leaseがある場合だけ小文字hex 32桁のopaque IDを許可する。
+- `X-Mirror-Lease`はUAT転送時にLambda②または承認済みLambda④が付与する内部ヘッダーであり、Service Aから受け付けない。Service B共通コードはProdで拒否し、UATで署名・期限・sequenceを検証する。UATでopaque resource ID/Idempotency-Keyを受け付ける条件もこの検証済みleaseとする。
 - `X-Relay-Assertion`はLambda①がProd向けにのみ付与する内部HMAC署名ヘッダーであり、Service A入力から必ず削除する。`method|canonicalPath|X-Request-ID|expiresAt|SHA256(canonicalBody)`を`prod/service-b/relay-assertion-key`で署名し、60秒以内の有効期限を持たせる。Prod Service Bはsignature/expiry/request bindingを検証できた場合だけ`ingressPath=relay`と記録する。headerなしは`direct`、不正headerは値を記録せず`invalidRelayAssertion`として記録する。これは経路分類用でありAPI認証の代替ではない。
 - 変更API成功応答には`Idempotency-Replayed: false`、保存済み結果の再生には`Idempotency-Replayed: true`を返す。Lambda①はProd responseを透過し、Lambda②はこのheaderを重複検知に使う。どちらもPIIを含まない。
 
@@ -29,7 +29,7 @@ Phase 1でService Aの直接連携を作る前に採用し、直接連携のベ�
 | `POST /users` | UUID `id`とuser body、`Idempotency-Key` | 201、`{"id":"<uuid>","version":1}`、ETag、Idempotency-Replayed | 成功時のみ。sequence=1 |
 | `GET /users` | なし | 200、一覧（各要素に`version`） | 対象外 |
 | `GET /users/{id}` | なし | 200、user、`ETag: "user-vN"` | 対象外 |
-| `PUT /users/{id}` | 完全なuser body（body.idはpath idと一致）、`If-Match`、`Idempotency-Key` | 200、`{"id":"<uuid>","version":N+1}`、ETag、Idempotency-Replayed | 成功時のみ。sequence=N+1 |
+| `PUT /users/{id}` | 完全なuser body（body.idはpath idと完全一致）、`If-Match`、`Idempotency-Key` | 200、`{"id":"<resource-id>","version":N+1}`、ETag、Idempotency-Replayed。body.idとpath id不一致は422 | 成功時のみ。sequence=N+1 |
 | `DELETE /users/{id}` | `If-Match`、`Idempotency-Key` | 204、ETag、Idempotency-Replayed | 成功時のみ。sequence=N+1 |
 | `GET /health` | なし | 200、side-effect-free readiness | 対象外 |
 

@@ -28,7 +28,7 @@
 
 ## 理由
 
-既存要件のInternal ALBと同一API構成を維持し、AWS上のAPIプロキシ、VPC Peering、フェイルオーバー、SQS、ECS、RDSの検証を可能にするためである。ALBを置き換える設計変更を避ける。1 task/serviceへ絞った計画入力の実行中固定費は約$283.04〜300.32/月（約42,460〜45,050円）。Secrets、CloudWatch metrics/alarms、Private Hosted Zoneの確認済み月次費用を足した20%予備費込みの計画入力は約$54,044〜57,153/月だが、RDS storage等を含む完全な総額でも上限値でもない。詳細は[コスト見積](../cost/estimate.md)を正本とし、Tokyoの現行料金をAWS Price List/Calculatorで作成前に再確認する。
+既存要件のInternal ALBと同一API構成を維持し、AWS上のAPIプロキシ、VPC Peering、フェイルオーバー、SQS、ECS、RDSの検証を可能にするためである。ALBを置き換える設計変更を避ける。1 task/serviceへ絞った計画入力の実行中固定費は約$283.04〜300.32/月（約42,460〜45,050円）。Secrets、CloudWatch metrics/alarms、Private Hosted Zoneの確認済み月次費用を足した20%予備費込みの計画入力は約¥54,050〜57,160/月だが、RDS storage等を含む完全な総額でも上限値でもない。詳細は[コスト見積](../cost/estimate.md)を正本とし、Tokyoの現行料金をAWS Price List/Calculatorで作成前に再確認する。
 
 ## トレードオフと制約
 

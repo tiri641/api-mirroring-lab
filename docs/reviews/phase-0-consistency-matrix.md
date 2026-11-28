@@ -13,18 +13,24 @@
 | Service Aは固定後に変更せず、通常のAPI契約だけを使う | [Service B API契約](../api/service-b-contract.md)、[freeze manifest](../testing/service-a-freeze.template.json) | 基本設計、移行手順、Phase計画 | TC-024、TC-026、TC-027 | 確認済み。実装後に未実施 |
 | Prod同期応答が最優先。mask/AppConfig/SQS/UATの失敗はProd応答を壊さない | [APIプロキシ](../design/api-proxy.md) | 基本設計、masking、受入テスト | TC-003、TC-014 | 確認済み。実装後に未実施 |
 | 認証成功した変更だけを、許可されたpolicyでマスクして登録する | [APIプロキシ](../design/api-proxy.md)、[マスキング](../design/masking-idempotency.md) | IAM、SQS仕様、障害時シーケンス | TC-013〜016、TC-027 | 確認済み。実装後に未実施 |
-| Path/bodyの同一user IDは同一semantic field IDで決定的変換する | [マスキング](../design/masking-idempotency.md) | SQS仕様、DB設計、ADR-004 | TC-013 | 確認済み。実装後に未実施 |
+| Path/bodyの同一user IDはroute policyによらず同一semantic field IDで決定的変換し、全opaque出力は128bit以上 | [マスキング](../design/masking-idempotency.md)、[ADR-004](../adr/004-deterministic-masking.md) | SQS仕様、DB設計、IAM | TC-013 | レビュー待ち。実装後に未実施 |
 | POST/PUT/DELETEの成功Prod ETagがsequenceとなり、DDB ENQUEUED/COMPLETEを確認してから進み、順序不明時はUAT enqueueを停止する | [Service B API契約](../api/service-b-contract.md)、[順序・冪等性](../design/masking-idempotency.md) | SQS仕様、DB設計、Retry設計、Runbook | TC-007、TC-008 | 確認済み。競合/timeout実装試験は未実施 |
-| Main FIFOは`MessageGroupId=resourceKey`、通常dedup IDはHMAC済みIdempotency-Key | [SQSメッセージ仕様](../design/sqs-message.md) | Masking、Retry、IAM、Runbook | TC-007、TC-008 | 確認済み。AWS設定/CDK Assertionは未実施 |
+| Main FIFO本文は`resourceKey`のみを持ち、`MessageGroupId`は同値。DDB partition key `groupId`へ同値を格納する。通常dedup IDはHMAC済みIdempotency-Key | [SQSメッセージ仕様](../design/sqs-message.md) | Masking、Retry、IAM、Runbook | TC-007、TC-008 | レビュー待ち。AWS設定/CDK Assertionは未実施 |
 | Failure stateはMirrorFailureRecordsを正本とし`pending -> sent -> sourceAckReady`。sourceAckReadyはSQS削除完了を意味しない | [SQSメッセージ仕様](../design/sqs-message.md) | Masking、Retry、基本設計、Runbook、IAM | TC-010、TC-011、TC-029 | 確認済み。クラッシュ位置別の実装試験は未実施 |
 | Failure FIFOもresourceKeyで順序付け、後続がある/不明なGroupは自動再送しない | [SQSメッセージ仕様](../design/sqs-message.md)、[Runbook](../operations/runbooks.md) | Retry、受入テスト、IAM operator権限 | TC-007、TC-029 | 確認済み。運用試験は未実施 |
+| UAT成功後・source ACK前にsequenceがCOMPLETEなら`RESOLVED_NO_REPLAY`で監査解決し、UATを再呼出ししない | [SQSメッセージ仕様](../design/sqs-message.md)、[Runbook](../operations/runbooks.md) | retry、DLQ guard、IAM、受入台帳 | TC-029 | レビュー待ち。クラッシュ実装試験未実施 |
+| Queue drain ETAはarrivalとの差分rateで算出し、純減なしは無限大。Main/DLQ/failure rateを分離する | [Retry/Observability](../design/retry-observability.md) | Alarm設計、Runbook、受入記録 | TC-017、TC-020 | レビュー待ち。metric計算/Alarm試験未実施 |
+| Stale lease検索は`GSI1PK=lease#00..15`, `GSI1SK=leaseUntilEpochMs`の16 shard query後にbase row強整合確認を行う | [Masking/冪等性](../design/masking-idempotency.md) | IAM、retry/observability、Runbook | TC-007、TC-029 | レビュー待ち。DynamoDB Query/CDK試験未実施 |
+| Lambda③ ReservedConcurrency=3で、1分周期・90秒timeoutのprobe最大2並行とDLQ guard 1を収容する | [Retry/Observability](../design/retry-observability.md) | Network、障害Runbook、受入台帳 | TC-034 | レビュー待ち。実行競合試験未実施 |
+| OpenAPIはUUIDv4を明示し、UAT opaque IDのlease条件、PUT body/path一致、403/default server errorsを記述する | [OpenAPI](../api/service-b-v1.openapi.yaml)、[API契約](../api/service-b-contract.md) | Service B、API contract tests | TC-025 | レビュー待ち。契約試験未実施 |
 | Lambda① 7秒/lease 15秒、Lambda② 30秒/processing lease 35秒/visibility 180秒 | [Timeout/Retry設計](../design/retry-observability.md)、[順序・冪等性](../design/masking-idempotency.md) | API、基本設計、Runbook | TC-004、TC-007、TC-009 | 確認済み。実測未実施 |
 | Cost lab profileは各ECS service 1 taskを1 AZへ置き、ALB subnetだけ2 AZ。HAではない | [Cost estimate](../cost/estimate.md)、[ADR-008](../adr/008-lab-cost-profile.md) | Network、Phase計画、要求事項 | TC-022 | 確認済み。ALB cross-zoneおよびAZ障害はAWS環境で未試験 |
-| Lambda③/Schedulerは60秒以内の検知を保証しない。CloudWatch metric health checkは同じprobe control pathを共有し、health-checker/AZ障害時の自動failoverを保証しない | [Network/DNS/TLS](../design/network-dns-tls.md) | ADR-002、要件矛盾表、Runbook、Retry、TC scope | TC-002、TC-026 | 文書照合済み。AWS実測未実施 |
+| Lambda③/Schedulerは60秒以内の検知を保証しない。CloudWatch metric health checkは同じprobe control pathを共有し、health-checker/AZ障害時の自動failoverを保証しない。RTO認証判定は保護されたuser GETを使う | [Network/DNS/TLS](../design/network-dns-tls.md) | ADR-002、要件矛盾表、Runbook、Retry、TC scope | TC-002、TC-026、TC-027 | 文書照合待ち。AWS実測未実施 |
 | Health-checker障害時のDNS fallbackは承認workflowのみ。Alias pairをProd ALBのSimple Aliasへ一括置換/復元し、roleを対象recordへ限定する | [IAM](../design/iam-security.md)、[Runbook](../operations/runbooks.md) | Network/DNS/TLS、ADR-002、CI/CD、受入台帳 | TC-034、TC-035 | 文書照合済み。IAM/Route 53実動作は未実施 |
-| Lambda1/2/3・Scheduler IAM、Service A role、SG egress、VPCE種類が一致し、Prod/UAT間に経路を作らない | [IAM](../design/iam-security.md)、[Network](../design/network-dns-tls.md) | 基本設計、コスト内訳、TC scope | TC-015、TC-016、TC-034 | 文書照合済み。CDK/Reachability Analyzerは未実施 |
+| Lambda④ manual replayerは独立RoleでUAT/APIと対象台帳だけに到達し、main/DLQ/failure queueとESMを操作しない | [IAM](../design/iam-security.md)、[SQS](../design/sqs-message.md) | 基本設計図、Runbook、cost、TC-015/029 | TC-015、TC-029 | 文書照合待ち。IAM/CDK試験未実施 |
+| Lambda①/②/③/④・Scheduler IAM、Service A role、SG egress、VPCE種類が一致し、Prod/UAT間に経路を作らない | [IAM](../design/iam-security.md)、[Network](../design/network-dns-tls.md) | 基本設計、コスト内訳、TC scope | TC-015、TC-016、TC-034 | レビュー待ち。CDK/Reachability Analyzerは未実施 |
 | HMAC/group/idempotency keyはproject epoch中固定。in-place rotationをしない | [Masking/冪等性](../design/masking-idempotency.md) | IAM、ADR-004、Test Strategy、TC-008 | TC-008、TC-013 | 確認済み。運用・鍵更新手順の実地試験は未実施 |
-| Labは3 ECS task、16 endpoint-AZ、RDSは各20GB、ALB基本費とLCUを分離し未価格化項目を別掲 | [Cost estimate](../cost/estimate.md) | ADR-008、Phase計画、レビュー記録 | TC-022 | 数式照合済み。Tokyo Price List/Calculatorの取得は未実施 |
+| Labは3 ECS task、16 endpoint-AZ、RDSは各20GB、ALB基本費とLCUを分離し、NAT標準データ転送料金を未価格化として別掲 | [Cost estimate](../cost/estimate.md) | ADR-008、Phase計画、レビュー記録 | TC-022 | レビュー待ち。Tokyo Price List/Calculatorの取得は未実施 |
 
 ## 最終レビュー手順
 
