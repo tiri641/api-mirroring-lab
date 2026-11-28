@@ -28,16 +28,19 @@
 - 未認証は本番/UAT/SQSへ到達しない。
 - AppConfig取得失敗は本番継続・UAT停止。
 - mask失敗/SQS timeoutは本番レスポンスを保持し、fire-and-forgetしない。
-- 429/5xx/timeoutのみ4 HTTP試行、400/401/403/404は即隔離。
-- 同じIdempotency-Keyの再送でDB効果が1回。
+- 408/425/429/5xx/timeoutのみ4 HTTP試行、400/401/403/404/412/415/422は即隔離。409は同一hashだけDuplicateとしてACKし、異なるhashは隔離。
+- 同じIdempotency-Keyの再送でDB効果が1回。Idempotency用旧HMAC keyを保持した鍵rotation中も同じUAT keyへ解決する。
 - 同一MessageGroupの順序、異なるGroupの並列。
+- `MirrorGroupBlocks`の条件付きblock、blocked後続の保全、先行再送成功後の監査付き解除、manual replay最大回数。
 - 生PII/token/bodyがログ/SQS/DLQにない。
 - `Host`/absolute URLでSSRFできない。
 - Route 53のPrimary/Secondaryの証明書、auth、contractが一致する。
+- マスキング後のUTF-8 JSON本文とMessageAttributesの合計が512KiB境界で判定され、超過時にSQSへ送られない。
+
+Red/Greenの証跡には、テストファイル、実行コマンド、意図した失敗の出力、実装後の成功出力、commit SHA、coverageを記録する。失敗テストを削除・skipしてGreenにしてはならない。
 
 ## 4. CI Gate案
 
-`npm ci` → lint → format check → typecheck → unit/coverage → integration → contract → CDK Assertions → cdk synth → Docker build → dependency audit → Service A freeze check。AWS deployは別workflowで、Environment approval後だけ実行する。
+PR必須チェックは、`npm ci` → ESLint → Prettier check → TypeScript strict typecheck → unit/coverage → Testcontainers integration → contract → CDK Assertions → cdk synth → Docker build → dependency audit → Service A freeze checkとする。各stepが非0終了、coverage閾値未達、CDK diff未承認、freeze差分、dependency audit high/criticalでPRを失敗扱いにする。AWS deployは別workflowで、`id-token: write`とEnvironment approval後だけ実行する。デプロイ後はhealth/contract/E2E smokeを必須とする。
 
 カバレッジ目標は全体80%以上、mask/idempotency/error分類/route/authなど重要処理90%以上。ただし数値達成だけのテストは追加しない。
-

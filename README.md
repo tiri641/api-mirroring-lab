@@ -22,6 +22,8 @@
 - [IAM・セキュリティ設計](docs/design/iam-security.md)
 - [ADR](docs/adr/README.md)
 - [TDD・テスト戦略](docs/testing/test-strategy.md)
+- [個別受入テスト記録テンプレート](docs/testing/test-case-records.md)
+- [PRレビュー・機密情報レビュー](docs/reviews/pr-1-review.md)
 - [受入テスト台帳](docs/testing/acceptance-tests.md)
 - [移行・切り戻し方針](docs/operations/migration.md)
 - [コスト見積](docs/cost/estimate.md)

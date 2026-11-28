@@ -15,6 +15,8 @@
 
 ## 1. 推奨構成
 
+Service AのNext.js画面はServer Component/API routeからだけ本番APIを呼び出す。ブラウザから`api.example.internal`へ直接接続させず、Bearer Token、Private CA、Private DNSの情報をclient bundleへ渡さない。画面からの操作はService Aのserver-only処理が既存の本番API契約を使って送信し、DNS切替時も同じ設定値を解決する。
+
 ### 1.1 データプレーン
 
 1. サービスAは `https://api.example.internal` に通常のHTTP APIを送る。
@@ -22,7 +24,7 @@
 3. Private REST API GatewayはLambda①をLambda proxy integrationで呼ぶ。
 4. Lambda①は認証を確認し、本番Internal ALBへ同期転送する。本番応答だけをサービスAへ返す。
 5. 本番応答の認証結果を確認する。Prodが401/403の場合はSQSへ登録せず、本番応答だけを返す。
-6. 認証済みリクエストについて、AppConfigのroute policyを確認し、許可されたデータだけをマスクしてSQS FIFOへ送る。SQS登録の失敗は本番応答を失敗扱いにしない。
+6. 認証済みリクエストについて、AppConfigのroute policyを確認し、変更系routeの必須Idempotency-Key、サイズ上限、許可されたデータだけを検証・マスクしてSQS FIFOへ送る。SQS登録の失敗は本番応答を失敗扱いにしない。
 7. Lambda②はSQSを受信し、UAT専用Bearer Tokenを付与してUAT Internal ALBへ送る。UATのHTTP結果はサービスAへ返さない。
 8. UAT側サービスBはIdempotency KeyをDBトランザクション内で処理する。
 
@@ -39,10 +41,11 @@
 | Lambda① | auth gate、prod同期転送、mask、AppConfig判定、SQS送信、構造化ログ | 本番応答を優先。mask/SQS失敗はUATだけ欠損 |
 | SQS FIFO | UATバッファ、MessageGroup単位の順序、DLQ | UAT障害時も本番から隔離 |
 | Lambda② | UAT認証付与、HTTP分類/再試行、failure queue、メトリクス | 永久失敗を隔離。重複はDBで吸収 |
-| Lambda③ | Primary/Secondary個別probe、メトリクス | probe障害はDNS切替と混同しない |
+| Lambda③ | Primary/Secondary個別probe、メトリクス、Lambda②異常時の対象ESM guard | probe障害はDNS切替と混同しない。guardは対象ESM ARNだけをDisabledにする |
 | Service B | 本番/UAT共通CRUD、認証、業務処理 | UAT障害はSQSへ滞留/隔離 |
 | RDS | 環境別に業務データとidempotencyを保持 | 共有禁止、公開禁止 |
 | AppConfig | routeごとのmirroring policyと運用flag | 取得/検証失敗はUAT転送停止 |
+| MirrorGroupBlocks | Lambda②が同一Groupのfailure後にblocked状態を保持するDynamoDBテーブル | blocked中はUATへ送らずfailure queueへ保全。operator再送完了後だけ解除 |
 
 ## 3. 正常系シーケンス
 
@@ -79,11 +82,11 @@ sequenceDiagram
     U-->>F: status/result
 ```
 
-Lambda①は本番応答・マスキング・SQS送信の全ての結果を確定させてからレスポンスを返す。レスポンス後のfire-and-forgetは使わない。SQS送信は短いbounded timeoutで打ち切り、失敗理由をメトリクス/ログへ記録する。Prod成功後のSQS欠損はOutboxを対象外とするためベストエフォートであり、`prodAccepted`と`sqsSent`の差分をCorrelation IDで検知する。
+Lambda①は本番応答・マスキング・SQS送信の全ての結果を確定させてからレスポンスを返す。レスポンス後のfire-and-forgetは使わない。SQS送信はp95増加300ms目標を守るため、通常hard deadlineを250msに設定して打ち切り、失敗理由をメトリクス/ログへ記録する。SQS送信が5回/60秒連続で失敗した場合はLambda①のmirror enqueue circuit breakerを30秒Openにし、その間はSQSへ接続せず`mirrorCircuitOpen`として本番応答を優先する。Prod成功後のSQS欠損はOutboxを対象外とするためベストエフォートであり、`prodAccepted`と`sqsSent`の差分をCorrelation IDで検知する。250msは性能試験で再評価するが、超過時に本番応答を待たせる実装は禁止する。
 
 ### 同期処理のtimeout budget
 
-Lambda①はAPI Gateway統合8秒に対して7秒で強制終了し、Lambdaの残時間を使い切らない。目標予算は、Prod接続3秒、AppConfigのキャッシュ参照200ms、マスキング300ms、SQS送信1秒、レスポンス余裕500msとする。AppConfig取得失敗時はlast-known-goodを最大5分だけ使い、期限切れまたは不在ならSQS登録をスキップして本番応答を返す。SQS送信がdeadlineを超えた場合も同様に本番応答を優先する。
+Lambda①はAPI Gateway統合8秒に対して7秒で強制終了し、Lambdaの残時間を使い切らない。目標予算は、Prod接続3秒、AppConfigのキャッシュ参照200ms、マスキング300ms、SQS送信250ms、レスポンス余裕500msとする。Lambda①/②は各コンテナ実行環境のモジュールキャッシュにAppConfig Data Planeのconfiguration tokenと検証済み設定を保持し、通常TTLを30秒、最大stalenessを60秒とする。cold startまたはsession失効時に`StartConfigurationSession`を1回だけ呼び、以後は`NextPollConfigurationToken`を使って`GetLatestConfiguration`を呼び、応答の`NextPollConfigurationToken`と`NextPollIntervalInSeconds`を次回へ保存する。TTL更新はsingle-flight lockで直列化し、token期限切れ時は新sessionを確立する。取得/署名/schema/version/期限検証失敗時はfail-closedで、last-known-goodを実行へ使わない。設定の伝播時間はTTLとAppConfig deployment状態をログへ記録する。SQS送信がhard deadlineを超えた場合も本番応答を優先する。
 
 ## 4. 障害系シーケンス
 
@@ -111,13 +114,13 @@ sequenceDiagram
 | 状況 | AppConfig enqueue | Event Source Mapping | UAT forwarder |
 |---|---:|---:|---:|
 | 通常 | ON | Enabled | ON |
-| UATメンテナンス | ON | Disabled | OFF |
-| UAT過負荷 | ON | Disabled or low concurrency | OFF/low |
+| UATメンテナンス（buffer-only） | ON | Disabled | OFF |
+| UAT過負荷（buffer-only） | ON | Disabled | OFF |
 | マスキング不具合 | OFF | Disabled | OFF |
 | PII漏えい疑い | OFF | Disabled | OFF |
 | 本番性能劣化 | OFF | 状況に応じる | 状況に応じる |
 
-UAT停止は先にAppConfigをOFFにしてからEvent Source Mappingを停止し、`uatForwardingEnabled`をOFFにしてin-flight処理の状態を確認する。再開は逆順で、mask policyと`uatForwardingEnabled`の反映を確認後にMappingを有効化する。3つのflagが矛盾した場合はOFFを有効とする。
+`mirroringEnabled`はroute全体、`sqsEnqueueEnabled`は新規SQS登録、`uatForwardingEnabled`はLambda②の転送を制御する。実効enqueueは`mirroringEnabled && sqsEnqueueEnabled && AppConfigValid && route.enabled`、実効forwardは`AppConfigValid && uatForwardingEnabled && ESM.enabled`とする。UATメンテナンス/過負荷はbuffer-only（enqueue ON、forward OFF）を標準とし、queue ageが14日の保持期限へ近づく場合は停止継続の承認を取り直す。PII疑い・mask不具合・本番性能劣化はenqueue/forwardを両方OFFにする。3つのflagが矛盾した場合はOFFを有効とする。停止は必ず先にEvent Source MappingをDisabledにし、Disabled確認・in-flight処理の完了/保全を確認してから`uatForwardingEnabled=false`を反映する。この順序により、buffer-only中にLambda②が成功ACKしてメッセージを削除する窓を作らない。AppConfig invalidをLambda②が検知した場合はUATへ送信せずACKせずに保全し、DLQ/再開手順へ送る。再開はmask policy、Secret、queue age、DLQを確認後、flagを順に有効化し、最後にMappingを有効化する。
 
 ## 6. AWS構成図
 
@@ -127,12 +130,15 @@ flowchart LR
       A[Service A ECS]
       ALBA[Internal ALB A]
       VPCE[execute-api Interface VPCE]
-      APIGW[Private REST API Gateway]
       R[Lambda① Relay]
-      Q[(SQS FIFO)]
       F[Lambda② Forwarder]
       H[Lambda③ Health]
       EP[AWS service endpoints]
+    end
+    subgraph M[AWS managed services]
+      APIGW[Private REST API Gateway]
+      Q[(SQS FIFO)]
+      APP[AppConfig / Secrets Manager / CloudWatch / Scheduler]
     end
     subgraph P[Prod VPC 10.1.0.0/16]
       ALBP[Internal ALB Prod]
@@ -144,16 +150,36 @@ flowchart LR
       BU[Service B ECS UAT]
       DBU[(RDS UAT)]
     end
-    DNS[Route 53 Private Hosted Zone<br/>Failover api.example.internal]
+    DNS[Route 53 Private Hosted Zone<br/>api.example.internal]
+    RP[relay-primary.example.internal<br/>Primary health alias]
+    PD[prod-direct.example.internal<br/>diagnostic alias]
+    HC[Route 53 Health Check Source<br/>HA profile: 3 AZ]
+    SCH[EventBridge Scheduler]
+    SNS[SNS alerts]
+    DLQ[(SQS DLQ)]
+    FQ[(SQS failure queue)]
+    GB[(MirrorGroupBlocks)]
     Client[利用者] --> ALBA --> A
     A --> DNS
     DNS --> VPCE --> APIGW --> R
+    RP --> VPCE
+    DNS -.->|Secondary failover| ALBP
+    PD --> ALBP
     R -->|VPC Peering| ALBP --> BP --> DBP
     R --> Q --> F
     F -->|VPC Peering| ALBU --> BU --> DBU
     R --> EP
     F --> EP
-    H --> DNS
+    H -->|diagnostic probes| VPCE
+    H -->|direct prod probe| ALBP
+    HC -->|HTTPS /readyz -> Prod /health| RP
+    APP -.-> R
+    APP -.-> F
+    Q -.-> DLQ
+    F -.-> FQ
+    F -.-> GB
+    SCH --> H
+    H -.-> SNS
 ```
 
 ## 7. ネットワーク構成図

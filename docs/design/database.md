@@ -29,7 +29,7 @@ erDiagram
   }
 ```
 
-`users.id`はProdのUUIDとUATのHMAC IDを同じコードで扱えるようtext型とする。`email`は業務要件に応じてunique indexを追加するが、マスキング後の値の衝突 policyを先にテストする。`updated_at`は更新時に必ず更新する。
+`users.id`はProdのUUIDとUATのHMAC IDを同じコードで扱えるようtext型とする。変更系APIの`Idempotency-Key`は必須で、Prod/UATの両方で形式とrequest hashを検証する。`email`は業務要件に応じてunique indexを追加するが、マスキング後の値の衝突 policyを先にテストする。`updated_at`は更新時に必ず更新する。
 
 ## トランザクション
 
@@ -48,4 +48,3 @@ erDiagram
 - SSL必須、statement/lock/idle transaction timeoutを設定する。
 - MigrationはExpand/Contract。削除DDL、全件更新、長時間lockを伴う変更は承認・backup・rollback手順なしに実行しない。
 - RDSは`PubliclyAccessible=false`、2AZ subnet group、環境別SG、保存/backup暗号化。
-

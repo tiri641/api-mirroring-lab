@@ -1,0 +1,12 @@
+{
+  "status": "phase-1-template",
+  "serviceRoot": "apps/service-a",
+  "allowedRuntimeConfigPaths": [
+    "SERVICE_B_BASE_URL",
+    "SERVICE_B_AUTH_SECRET_ARN"
+  ],
+  "freezeCommit": null,
+  "files": [],
+  "generatedAt": null,
+  "note": "Phase 1でService Aの直接連携を確認した後に生成し、コード変更禁止CIの基準にする。"
+}

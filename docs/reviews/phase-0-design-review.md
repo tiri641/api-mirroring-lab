@@ -6,7 +6,7 @@
 - 既存コード/既存CDK/既存テスト: なし。Phase 0開始時点（2026-11-29）の指定リモートリポジトリは公開されているが、サイズ0・`main`の参照なし。作業ディレクトリの`.git`もGitリポジトリとして認識されなかった。現在はPR #1のブートストラップ後である。
 - AWS操作・テスト・負荷試験・障害試験: 未実施。
 - レビュー方法: `multi_agent_v1`でArchitect、Security、SRE、Costを独立コンテキストで起動し、設計へ反映した。
-- 追加の文書二次レビューも起動したが、4エージェントとも完了通知前に30秒待機を3回超過したため停止した。二次レビューの指摘は取得できておらず、成功扱いにしない。
+- PR修正後にArchitect、Security、SRE、Cost、Code/QAの二次レビューを独立起動した。二次レビューではCritical/Highを含む追加指摘が出たため、Phase 0設計へ反映中である。二次レビューもAWS実測ではなく文書静的レビューである。
 
 ## レビュー結果サマリ
 
@@ -19,12 +19,12 @@
 
 ## 重要指摘と対応
 
-### Critical
+### Critical（初回レビュー時点）
 
 | ID | 指摘 | 対応 | 状態 |
 |---|---|---|---|
 | C-001 | Scheduler 1分×2回とRTO 1分の矛盾 | Schedulerは診断用、Route 53 Private Endpoint Health Checkを自動切替候補。RTOは実測 | 承認/実測待ち |
-| C-002 | stable Idempotency Keyがなければ業務冪等性保証不可 | Service Aのclient-generated ID/Idempotency-KeyをPhase 1契約にする。不可なら要件再承認 | 承認待ち |
+| C-002 | stable Idempotency Keyがなければ業務冪等性保証不可 | Service Aのclient-generated UUID/Idempotency-KeyをPhase 1契約にし、Idempotency用旧HMAC keyを14日保持 | 設計反映、実装/承認待ち |
 | C-003 | 本番優先とSQS登録timeoutの境界不明 | auth→Prod、bounded SQS send、失敗時Prod response継続、fire-and-forget禁止 | 設計反映、実装テスト待ち |
 | C-004 | Private domain TLSの証明書選択 | ラボはimport cert、実運用は既存PKI/Private CAを別見積 | 承認待ち |
 | C-005 | 月3,000円と常時HA構成の矛盾 | Docker中心 + AWS短時間検証を推奨。今回のAWSはALB必須2AZ・RDS Single-AZ・Endpoint 1AZの低コストプロファイル、常時HAは別予算 | 承認待ち |
@@ -37,14 +37,14 @@
 | H-002 | HTTP retryとSQS receiveの乗算 | `httpAttemptCount`と`sqsReceiveCount`を分離。failure queue送信成功後だけACK |
 | H-003 | 4xx再試行 | Permanentをfailure queueへ隔離してACK |
 | H-004 | UAT障害分離はSG/IAM/concurrencyも必要 | Lambda role/route/SG、Reserved/MaximumConcurrencyを設計 |
-| H-005 | timeout budget不足 | API GW 8s、Lambda 10s、SQS bounded、UAT retry、visibilityの関係をPhase 4で実装/測定 |
+| H-005 | timeout budget不足 | API GW 8s、Lambda① 7s、SQS 250ms hard deadline、UAT retry、visibilityの関係をPhase 4で実装/測定 |
 | H-006 | 本番系SPOF | Phase 1でECS task数/RDS Multi-AZ/VPCE AZ冗長性を承認判断 |
 | H-007 | failback flap | 初期はmanual failback、stable hold-downをRunbookへ追加 |
 | H-008 | 完全な欠損保証不可 | 「ログによる観測可能性」と表現し、Outbox/状態台帳は対象外と明記 |
 
 ## 残存Blocker
 
-1. 実装前のユーザー承認が必要な5項目（予算、証明書、RTO、stable ID、Git初期化/初回push方針）。
+1. 実装前のユーザー承認が必要な6項目（予算、証明書、RTO、stable ID、Git初期化/初回push方針、Health Check Sourceの3 AZ方針）。
 2. AWS上のPrivate Custom Domain + imported certificate + ALB共通SANの実証。
 3. Route 53 Private Endpoint Health Checkの実証とRTO計測。
 4. 東京リージョンの現行Price List/API Calculatorによる再見積。
@@ -52,7 +52,7 @@
 
 ## レビュー判定
 
-**PLAN_APPROVEDではなく、設計ドラフトをユーザー承認へ提出できる状態。** Phase 1実装開始は、上記残存Blockerと設計判断をユーザーが承認するまで停止する。Critical/Highは設計へ反映したが、実装・AWS検証が未実施のため「解消済み」とは扱わない。
+**PLAN_APPROVEDではなく、設計ドラフトをユーザー承認へ提出できる状態。** Phase 1実装開始は、上記残存Blockerと設計判断をユーザーが承認するまで停止する。設計上のCritical/Highは二次レビューの指摘を反映したが、実装・AWS検証が未実施のため「実証済み」とは扱わない。
 
 ## 検証状態
 

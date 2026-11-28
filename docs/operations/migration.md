@@ -5,10 +5,10 @@
 1. Service A、Service B Prod、PostgreSQLをローカル/検証環境へ構築。
 2. Service A→Prodの直接API連携を確認。
 3. direct baselineのp50/p95/p99/平均/エラー/throughputを取得。以後の証跡に`profile=lab-constrained`または`profile=ha-verification`を付ける。
-4. Service Aの内容をcommit/hash/manifestで固定し、CI freeze checkを有効化。
+4. Service Aの内容をcommit/hash/manifestで固定し、`apps/service-a/**`、`package.json`、lockfile、Dockerfile、runtime設定manifestを対象にfreeze commit SHAとSHA-256 manifestを`docs/testing/service-a-freeze.json`へ保存する。CIはPRの変更パスとmanifest差分を検知し、接続先/DNS設定の許可変更以外を失敗にする。
 5. Common/Prod/UATのAWS設計をsynth/Assertionsで確認（deployは承認後）。
 6. 中継基盤をmirroring OFFで検証。
-7. Service Aの接続先DNSを`api.example.internal`へ切替え、TTLを事前に短くする。
+7. Service Aの接続先DNSを`api.example.internal`へ切替える。Alias recordのTTLは任意に短縮できないため、実際のtarget TTL、Resolver cache、client retryを記録する。
 8. Primary経由のProd応答、auth、TLS、性能を確認。
 9. AppConfigをroute単位でON。
 10. SQS、Lambda②、UAT DBのCRUD/順序/冪等性を確認。
@@ -16,8 +16,8 @@
 
 ## 切り戻し
 
-1. AppConfig `sqsEnqueueEnabled=false`、`uatForwardingEnabled=false`、UAT Event Source Mapping停止。
-2. SQSのin-flight/visible/DLQを確認し、未処理メッセージを保全。
+1. UAT Event Source Mappingの停止を要求し、60秒以内に`Disabled`、Lambda② `ConcurrentExecutions=0`、in-flight=0を確認して処理を保全。確認できなければUAT ALB拒否/token revokeを適用する。
+2. AppConfig `sqsEnqueueEnabled=false`、`uatForwardingEnabled=false`を反映し、SQSのin-flight/visible/DLQを確認して未処理メッセージを保全。
 3. Route 53 Primaryを無効化し、Secondary Prod ALBへ切替え、名前解決と新規TCPで確認。
 4. Primary中継のLambda/API Gatewayを調査する。Service Aのコード変更は行わない。
 5. DNS/証明書/認証契約を壊さない。TTLと既存keep-alive接続を記録する。
