@@ -141,3 +141,9 @@ Architect、Security/機密情報、SRE、Cost、Code、QAの6役が候補 `e283
 | Cost | 03:54:09 | 現行費用の整合とsnapshot保持方針を確認。endpoint数量のNetwork/ADR/見積間照合と、数量×単価×時間の検算を追加。 |
 
 レビューは設計、文書間整合、静的回帰を対象とする。実AWSの権限・切替・性能・費用、保護workflow実装は後続Phaseの証跡で判定する。
+
+## 2026-11-29 追加対応の確認（ed6d7db）
+
+対象は `6b0ccf7..ed6d7db04df2f7ff2fdcf27b72968ae742e0034f`。Costは指摘なし。SRE/Securityは、同じEnvironmentの別workflowが再送Roleを取得できる信頼境界の不足（High）およびqueue in-flightの停止条件（Medium）を指摘。Code/QAは、Lambda⑥の413応答を静的回帰が検出しない点（Medium）を指摘した。
+
+再利用workflowの参照をIAMの `job_workflow_ref` 条件で完全一致させ、`aud`、`sub`、`ref`、Environment承認と組み合わせる設計に修正した。旧候補では同じEnvironmentの別workflowを拒否する条件が不足していた。実装Phaseで正規workflowと別workflowの双方を用いてRole引受を検証する。Runbookのin-flight条件とTC-037の413を静的回帰に追加した。

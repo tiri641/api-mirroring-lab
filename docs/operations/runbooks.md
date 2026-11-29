@@ -43,7 +43,7 @@
 
 1. 保護された再送workflowを申請し、`correlationId`、opaque `requestId`、`idempotencyKey`、`resourceKey`、failureTypeとUAT照合証跡のIDを承認者へ示す。手順3以降のAWS更新はこのworkflowの専用Roleが実行する。
 2. 原因が除去され、現行schema/masking key epochと互換であることを確認する。
-3. DLQ operator Roleで対象main ESMをDisabledにし、GetEventSourceMappingのDisabled確認からLambda②の最大実行時間30秒以上を待つ。対象Groupの処理lease、高並行実行や遅延がないことを台帳とCloudWatch ConcurrentExecutionsで照合する。Main queueのin-flight値は概数として記録する。Lambda② executions=0と対象Groupの実行中処理なしを確かめられない場合は停止する。
+3. DLQ operator Roleで対象main ESMをDisabledにし、GetEventSourceMappingのDisabled確認からLambda②の最大実行時間30秒以上を待つ。対象Groupの処理lease、高並行実行や遅延がないことを台帳とCloudWatch ConcurrentExecutionsで照合する。Main queueのin-flight=0を補助条件として確認する。近似値の非ゼロ・取得不能は停止する。Lambda② executions=0と対象Groupの実行中処理なしを確かめられない場合は停止する。
 4. `MirrorGroupBlocks`、対象failure record、UAT version/tombstoneを照合する。既に`COMPLETE`なら業務結果と版数を確認し、Lambda④を呼ばない。未完了なら対象が次の期待sequenceであることを確認し、不明またはUATの版数が新しい場合は停止する。既知の後続はmain ESMを止めたまま保持する。
 5. 両分岐共通で、最新AppConfigの`uatForwardingEnabled=true`、ROUTE53 gate=CLOSEDかつ`lastProbeAt` 150秒以内、GLOBAL `piiEmergencyStop=false`/`uatForwardingPaused=false`を確認する。BLOCKEDの同一Groupに対し、`manualReplayRoundsConsumed < 3`を条件にround counterを原子的に+1予約する。operator actor/changeIdとrecoveryIdを同時に記録する。4回目はInvoke・Group解除・failure source削除・main ESM再開をすべて0回で終了し、証跡を保全してエスカレーションする。予約後crashでも枠を戻さない。結果不明または中断後は強整合readで同じrecoveryIdを照合する。一致した既存予約は再利用して再加算しない。別recoveryId・権限のない別所有者による上書きは拒否する。
 6. `COMPLETE`は`RESOLVED_NO_REPLAY`へ監査付き条件更新する。未完了だけは有効な予約に紐づけてfailure recordを`READY`へ条件更新し、一意のattemptIdとfailureRecordIdを指定してLambda④ replay aliasを同期Invokeする。Lambda④は予約と各gateを再検証し、同じIdempotency-Keyで1件だけ処理する。masked envelope本文はCLIへ出さない。Lambda④はSQSやESMを操作しない。

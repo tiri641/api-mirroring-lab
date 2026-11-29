@@ -488,6 +488,9 @@ def check_cross_document_invariants() -> None:
         for effect in ("Groupを解除", "Group解除", "failure sourceを削除", "failure source削除", "main ESMを再開", "main ESM再開"):
             if effect in content:
                 fail(f"manual replay branch {step} has premature side effects: {effect}")
+    require_text("manual replay quiescence", steps.get("3", ""), (
+        "Disabled確認", "30秒以上", "対象Groupの処理lease", "Main queueのin-flight=0",
+        "近似値の非ゼロ・取得不能は停止"))
     require_text("manual replay runbook Group round reservation", steps.get("5", ""), (
         "両分岐共通", "manualReplayRoundsConsumed < 3", "round counterを原子的に+1予約",
         "operator actor", "recoveryId", "予約後crashでも枠を戻さない", "すべて0回"))
@@ -503,6 +506,13 @@ def check_cross_document_invariants() -> None:
     require_text("manual replay protected workflow", iam, (
         "保護された再送workflowの実行Roleとしてのみ発行", "Environmentのデプロイブランチをmainに制限",
         "人間のoperatorに付与しない", "任意DynamoDB式を受け取らず", "ConditionExpressionの使用を強制できない"))
+    replay_trust = iam.split("### 手動再送Roleの信頼条件", 1)[-1].split("\n## ", 1)[0]
+    require_text("manual replay protected workflow", replay_trust, (
+        "token.actions.githubusercontent.com:job_workflow_ref",
+        "tiri641/api-mirroring-lab/.github/workflows/dlq-replay.yml@refs/heads/main",
+        "token.actions.githubusercontent.com:sub", "token.actions.githubusercontent.com:ref",
+        "token.actions.githubusercontent.com:aud", "token.actions.githubusercontent.com:repository_id",
+        "token.actions.githubusercontent.com:repository_owner_id", "StringEquals"))
     dlq_operator_rows = [line for line in iam.splitlines() if line.startswith("| DLQ operator |")]
     if len(dlq_operator_rows) != 1:
         fail("IAM design must contain exactly one DLQ operator role row")
@@ -575,7 +585,7 @@ def check_cross_document_invariants() -> None:
     require_text("TC-037 strategy boundaries", strategy_boundaries, (
         "2 MiB/2 MiB+1", "path+query 7000/7001 characters", "combined header values 7500/7501 UTF-8 bytes",
         "absolute URL 8192/8193 characters", "combined header values 8000/8001 bytes", "method ARN 1600/1601 bytes",
-        "超過時414", "serialized Lambda request/response envelope 5 MiB/5 MiB+1", "Lambda①/Prod 0回",
+        "超過時414", "Lambda⑥で413", "serialized Lambda request/response envelope 5 MiB/5 MiB+1", "Lambda①/Prod 0回",
         "起動済みLambda①で413、Prod 0回", "超過時bodyなしsanitized 502"))
     for label, source in (("acceptance", " ".join(acceptance_029)), ("record", " ".join(record_029)), ("strategy", strategy)):
         require_text(f"TC-029 {label} recovery continuation", source, (

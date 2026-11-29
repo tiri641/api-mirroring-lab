@@ -33,7 +33,7 @@
 - 同じIdempotency-Keyの再送でDB効果が1回。HMAC keyはproject epoch中固定し、in-place rotationは行わない。UAT idempotency rowは60日以上保持し、保証期間経過後の再利用は契約対象外とする。
 - 同一MessageGroupの順序、異なるGroupの並列。
 - `MirrorGroupBlocks`の条件付きblock、blocked後続の保全、先行再送成功後の監査付き解除、manual replay最大回数。Replay Redではfailure recordの`manualReplayAttemptsConsumed`とGroupの`manualReplayRoundsConsumed`の永続counter、異なるfailure recordを跨ぐ3 round上限、Group release前のactor付きatomic reservation、予約後crashでも枠を戻さない条件を確認する。ESM Disabled・Lambda② executions=0・in-flight=0・UAT version一致を確かめ、gate不一致時はUAT HTTP 0回であることを確認する。両分岐でGroup roundをInvoke/解決前に予約する。上限到達後のCOMPLETE/未完了はInvoke・Group解除・failure source削除・main ESM再開がすべて0回。同じrecoveryIdの処理再開と異なる所有者の競合、予約/解除/削除後のcrashを試す。承認付き所有者交代ではcounterを維持して続行でき、未承認交代・旧所有者の操作は拒否する。同じrecoveryIdの続行では再加算しない。別recoveryIdの上書きと完了済み副作用の再実行を拒否する。
-- TC-015/029ではoperatorが直接DynamoDB更新・replay alias Invoke・ESM更新できないことを確認する。保護された再送workflowだけが承認後に操作でき、未承認・main以外・任意条件式は拒否する。
+- TC-015/029ではoperatorが直接DynamoDB更新・replay alias Invoke・ESM更新できないことを確認する。保護された再送workflowだけが承認後に操作でき、未承認・main以外・任意条件式は拒否する。同じEnvironmentの別workflowは `job_workflow_ref` が違うためRoleを引き受けられない。Main queue in-flightの非ゼロ・取得不能時は停止する。
 - 生PII/token/bodyがログ/SQS/DLQにない。
 - Retry Redは各Lambda invokeの27秒deadline、remaining timeが8秒ちょうどなら許可・8秒未満ならHTTPを開始しない境界を確認する。SQS再配信後も論理HTTP枠が保持される。
 - Lambda⑥ REQUEST authorizerはbodyを受け取らず、Content-Lengthと全header valueのUTF-8 byte長だけを検査し、event/header値をserialize/logしない。Lambda⑥をisolated subnetへ配置し、CloudWatch Logs VPCE SGのTCP 443だけへのegress、NAT/public routeなし、steady-state EC2 ENI permissionなしをCDK Assertionsで確認する。API resource policyは対象REST APIに限定し、Lambda①/Prodへ到達させない。Content-Length/chunked/header/path/URLのPoCが不成立なら接続先を切り替えない。

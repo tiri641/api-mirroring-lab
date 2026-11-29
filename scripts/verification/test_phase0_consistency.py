@@ -400,6 +400,27 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
             "manual replay protected workflow is missing required contract",
         )
 
+    def test_tc037_strategy_requires_authorizer_413(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/test-strategy.md", "Lambda⑥で413", "Lambda⑥で502",
+            "TC-037 strategy boundaries is missing required contract: Lambda⑥で413",
+        )
+
+    def test_manual_replay_requires_trusted_reusable_workflow(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/design/iam-security.md",
+            "token.actions.githubusercontent.com:job_workflow_ref",
+            "token.actions.githubusercontent.com:workflow",
+            "manual replay protected workflow is missing required contract: token.actions.githubusercontent.com:job_workflow_ref",
+        )
+
+    def test_manual_replay_stops_when_inflight_is_unknown(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/operations/runbooks.md", "近似値の非ゼロ・取得不能は停止",
+            "Main queueのin-flight値が不明でも再送する",
+            "manual replay quiescence is missing required contract",
+        )
+
     def test_markdown_inline_title_keeps_target(self) -> None:
         self.append_text("README.md", '\n[仕様](docs/testing/acceptance-tests.md "受入仕様")\n')
         code, output = self.run_checker()

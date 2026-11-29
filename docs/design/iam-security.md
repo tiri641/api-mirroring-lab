@@ -54,6 +54,20 @@ Secrets Manager ARNは環境/用途単位で固定し、Lambdaの平文環境変
 
 再送workflowは保護されたmainの検証済みコードからだけ実行し、承認必須のGitHub Environmentと専用OIDC Roleに結び付ける。Environmentのデプロイブランチをmainに制限し、AWS Roleを直接引き受ける権限を人間のoperatorに付与しない。operatorは対象failureRecordIdと変更承認・UAT照合証跡のIDを登録する。workflowは任意コマンドや任意DynamoDB式を受け取らず、固定された条件付き更新だけを実行する。再送workflowだけが手動復旧用のDynamoDB更新・replay alias Invoke・failure source削除・Main ESM更新権限を持つ。IAM自体ではConditionExpressionの使用を強制できないため、workflow・Role・Environmentの変更をレビュー必須とする。緊急停止のqueue policy変更は別の承認済み緊急停止権限に属する。
 
+### 手動再送Roleの信頼条件
+
+再送Role の trust policy は GitHub OIDC provider を principal、`sts:AssumeRoleWithWebIdentity` を action に指定する。以下をすべて `StringEquals` で要求し、キー欠落・値不一致を拒否する。再利用workflowの資格情報取得jobで `dlq-replay` Environment と承認を適用し、保護されたmainのコードを実行する。入力に実行するref・スクリプト・AWS API式を含めない。
+
+| IAM trust condition key | 必須値 |
+|---|---|
+| `token.actions.githubusercontent.com:aud` | `sts.amazonaws.com` |
+| `token.actions.githubusercontent.com:sub` | このリポジトリの `dlq-replay` Environment に対する完全なsubject。Phase 7の設定時にGitHubの発行形式（不変のリポジトリIDを含む場合はその形式）を確認し、ワイルドカードなしで固定 |
+| `token.actions.githubusercontent.com:ref` | `refs/heads/main` |
+| `token.actions.githubusercontent.com:repository_id` と `token.actions.githubusercontent.com:repository_owner_id` | Phase 7で確認した対象リポジトリと所有者の不変ID |
+| `token.actions.githubusercontent.com:job_workflow_ref` | `tiri641/api-mirroring-lab/.github/workflows/dlq-replay.yml@refs/heads/main` |
+
+同じEnvironmentを使う別workflow、branch、forkからは引受不可。設定後に正規workflowの引受成功と、別workflowの引受拒否を検証する。[AWS IAMのGitHub OIDC条件キー](https://docs.aws.amazon.com/IAM/latest/UserGuide/reference_policies_iam-condition-keys.html#condition-keys-wif)、[GitHubの再利用workflowとOIDC](https://docs.github.com/en/actions/how-tos/secure-your-work/security-harden-deployments/oidc-with-reusable-workflows)。
+
 ESM操作、キュー属性、Lambda実行の集計読取については、各サービスのIAM Actionに対するresource指定可否を確認する。[LambdaのIAMリファレンス](https://docs.aws.amazon.com/service-authorization/latest/reference/list_lambda.html)、[SQSのIAMリファレンス](https://docs.aws.amazon.com/AWSSimpleQueueService/latest/SQSDeveloperGuide/sqs-api-permissions-reference.html)、[CloudWatchのIAMリファレンス](https://docs.aws.amazon.com/service-authorization/latest/reference/list_cloudwatch.html)。
 
 Lambda⑥をVPCへattach/updateするAWS側前提として、実行Roleへ`ec2:CreateNetworkInterface`、`DescribeNetworkInterfaces`、`DescribeSubnets`、`DeleteNetworkInterface`、`AssignPrivateIpAddresses`、`UnassignPrivateIpAddresses`が必要で、AWSはResource `*`を指定している。これを常設しない。VPC attachment ENI permissionsはAPI Gatewayからのauthorizer invokeとDNS切替を有効化する前の制限付きprovisioning段階だけ付与し、attach完了後のCDK follow-upで除去する。`steady-state EC2 network-interface permissionsなし`をCDK synth/IAM readbackで確認後にだけauthorizerを有効化する。除去できない・workflowが中断した場合はauthorizer routeを無効のままにし、permission cleanupを完了する。VPC config自体を後日変更する場合も同じ段階を再実行する。[AWS Lambda VPC permissions](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html)に基づく。
