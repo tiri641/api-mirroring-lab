@@ -67,8 +67,8 @@ def validate_endpoint(value: str, allowed_origins: list[str]) -> None:
         raise ValueError("endpoint origin is not in the reviewed allowlist")
 
 
-def validate_manifest_endpoint(manifest_path: Path, value: str) -> None:
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+def validate_manifest_endpoint(trusted_manifest_path: Path, value: str) -> None:
+    manifest = json.loads(trusted_manifest_path.read_text(encoding="utf-8"))
     if not isinstance(manifest, dict):
         raise ValueError("manifest must be a JSON object")
     if manifest.get("allowedRuntimeConfigPaths") != ["SERVICE_B_BASE_URL"]:
@@ -78,11 +78,11 @@ def validate_manifest_endpoint(manifest_path: Path, value: str) -> None:
 
 def main() -> int:
     parser = argparse.ArgumentParser()
-    parser.add_argument("--manifest", type=Path, required=True)
+    parser.add_argument("--trusted-manifest", type=Path, required=True, help="Manifest extracted from the approved base commit")
     parser.add_argument("--value", required=True)
     args = parser.parse_args()
     try:
-        validate_manifest_endpoint(args.manifest, args.value)
+        validate_manifest_endpoint(args.trusted_manifest, args.value)
     except (OSError, json.JSONDecodeError, ValueError) as error:
         print(f"Service A endpoint rejected: {error}", file=sys.stderr)
         return 1

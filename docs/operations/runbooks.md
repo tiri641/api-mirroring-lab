@@ -44,10 +44,11 @@
 1. `correlationId`, opaque `requestId`, `idempotencyKey`, `resourceKey`, failureTypeを確認する。
 2. 原因が除去され、現行schema/masking key epochと互換であることを確認する。
 3. main ESMをDisabledにし、Lambda② ConcurrentExecutions=0、in-flight=0を確認する。状態不明なら再送しない。
-4. `MirrorGroupBlocks`のGroup partition、UAT version/tombstone、`lastCompletedSequence`、対象failure recordを照合する。sequenceが既に`COMPLETE`の場合は再送せず、UAT業務結果/版数と台帳を照合して`RESOLVED_NO_REPLAY`へ監査付き条件更新し、Groupを条件付き解除する。failure sourceを監査後に削除してmain ESMを再開する。sequenceが未完了なら対象sequenceが次の期待sequenceであることを確認し、より新しい版数がUATに存在する場合は再送しない。main queueに後続sequenceが存在してもESM停止中は保持し、replayの後に通常順序で処理する。
-5. 未完了sequenceだけ、最新AppConfigの`uatForwardingEnabled=true`、ROUTE53 gate=CLOSEDかつ`lastProbeAt` 150秒以内、GLOBAL `piiEmergencyStop=false`/`uatForwardingPaused=false`をoperatorが確認する。未確認・不明・staleなら中止する。全条件が有効な場合だけ、承認されたoperator Roleで`manualReplayState=READY`、固定`failureRecordId`、一意`attemptId`を条件付き記録し、masked envelope本文をCLIへ出さずLambda④ replay aliasへ`RequestResponse` invokeする。Lambda④自身も実行ごとに各gateを再取得して検証し、DBからenvelopeを取得してGroup BLOCKEDのまま対象sequenceだけを処理する。再送は同じIdempotency-Keyを使い、main FIFOへ新たなmessageを送らない。Lambda④の実行Roleはqueue受信/送信/削除およびESM操作を持たない。
-6. UAT結果/版数とMirrorGroupBlocksのCOMPLETE、failure record状態を確認する。failure queue原文は監査済みの状態遷移後にoperator toolからDeleteMessageし、bodyを端末へ表示しない。SQS削除結果が不明なら削除を再試行せず状態を照合する。Groupは`releaseAuditId`付き条件付き更新で解除するまでBLOCKEDを維持する。Group解除の直前にoperator actor/attemptId/changeIdを監査記録し、`manualReplayRoundsConsumed < 3`を条件にround counterを原子的に+1予約する。同一Groupの異なるfailure recordをまたいで1〜3 roundを永続計数し、予約後crashでも枠を戻さない。4回目はGroup解除もmain ESM再開もしない。最後にmain ESMを再開する。
-7. 失敗または結果不明ならGroupを解除せずfailure queueを保全する。1 record最大3回、Group再開round最大3回を超えたら停止・エスカレーションする。再送結果と判断理由をCloudTrail/DynamoDB audit fieldsへ残す。
+4. `MirrorGroupBlocks`、対象failure record、UAT version/tombstoneを照合する。既に`COMPLETE`なら業務結果と版数を確認し、Lambda④を呼ばない。未完了なら対象が次の期待sequenceであることを確認し、不明またはUATの版数が新しい場合は停止する。既知の後続はmain ESMを止めたまま保持する。
+5. 両分岐共通で、最新AppConfigの`uatForwardingEnabled=true`、ROUTE53 gate=CLOSEDかつ`lastProbeAt` 150秒以内、GLOBAL `piiEmergencyStop=false`/`uatForwardingPaused=false`を確認する。BLOCKEDの同一Groupに対し、`manualReplayRoundsConsumed < 3`を条件にround counterを原子的に+1予約する。operator actor/changeIdとrecoveryIdを同時に記録する。4回目はInvoke・Group解除・failure source削除・main ESM再開をすべて0回で終了し、証跡を保全してエスカレーションする。予約後crashでも枠を戻さない。結果不明は強整合readで同じrecoveryIdを照合する。
+6. `COMPLETE`は`RESOLVED_NO_REPLAY`へ監査付き条件更新する。未完了だけは有効な予約に紐づけてfailure recordを`READY`へ条件更新し、一意のattemptIdとfailureRecordIdを指定してLambda④ replay aliasを同期Invokeする。Lambda④は予約と各gateを再検証し、同じIdempotency-Keyで1件だけ処理する。masked envelope本文はCLIへ出さない。Lambda④はSQSやESMを操作しない。
+7. 両分岐共通で、処理結果と版数、正しいrecoveryIdに対応する完了・監査記録、運用gateを照合する。同じ予約の所有者だけがGroup解除を条件付き確定する。解除確定と終端記録を照合してからfailure sourceを削除し、他にESM停止理由がないことを再確認して最後にmain ESMを再開する。途中の失敗・結果不明時は後続操作を止め、同じrecoveryIdの記録とSQS/ESMの実状態から処理済みの工程を照合する。再開できない場合は停止を維持し、CloudTrailと台帳に判断理由を残す。
+
 
 ## ミラー停止・再開
 
@@ -65,7 +66,7 @@
 
 1. mirroring停止、queue/DLQの保全と必要な証跡取得。
 2. `Project=api-mirroring-lab`タグでECS、ALB、RDS、DynamoDB、VPCE、Peering、API Gateway、Lambda、SQS/DLQ、AppConfig、Secrets/KMS、SNS、Scheduler、Route 53、CloudWatch Logs/EMF、metrics、alarms、Dashboard、ECR、S3、CloudWatch metric health check、EIPを棚卸しする。
-3. 月1回8時間の検証後にDB状態を保持する必要がある場合は、承認済みの暗号化RDS snapshotを作成し、snapshot完了・識別子・保持期限を二者確認した後でDB instanceを削除する。次回はsnapshotからrestoreしてendpoint差分を検証する。snapshot不要ならinstance削除時のfinal snapshot方針を承認記録する。ECR images、CloudWatch logs、S3 artifacts、証明書、監査ログも保持期限と所有者を決める。
+3. 月1回8時間の検証後にDB状態を保持する必要がある場合は、承認済みの暗号化RDS snapshotを作成し、snapshot完了・識別子・保持期限を二者確認した後でDB instanceを削除する。次回はsnapshotからrestoreしてendpoint差分を検証する。計画既定では追加のfinal snapshotを作らず、retained automated backupsを残さない。保持要件による例外、削除フラグ、manual snapshotの保持期限を削除承認時に明記する。ECR images、CloudWatch logs、S3 artifacts、証明書、監査ログも保持期限と所有者を決める。
 4. Scheduler/EventBridge、Route 53 records/PHZ、CloudWatch metric health check、Private API custom domain/association、VPCE、Peeringを依存順に削除する。Private Endpoint Health Checkを将来追加した場合はSource/Health Checkを先に削除し、`AWSServiceRoleForRoute53PrivateHealthChecks`のcleanup要否を確認する。Private CAを使用した場合はCA、証明書、OCSP設定も削除/保持確認する。
 5. ECS/ALB/RDS/DynamoDB、Lambda/API Gateway、SQS/DLQ、AppConfig、Secrets/KMS、SNS、ECR、S3、CloudWatch Logs/EMF、alarms、Dashboardを削除し、Health Check、EIP、各ARNが`Describe`で残っていないことを確認する。CloudWatch metricは新規発行を止め、失効/請求状態を記録する。RDSの`backup_retention_period`、`DeleteAutomatedBackups`、final/manual snapshotの保持または削除を明示的に記録し、t4g系のCPU credit課金も確認する。
 6. Cost Explorer/Budgetsで翌日・7日後の残存課金を確認し、削除実施者、確認者、時刻、保持したリソースを記録する。

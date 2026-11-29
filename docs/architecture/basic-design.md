@@ -39,7 +39,7 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 |---|---|---|
 | Service A | 画面/APIクライアント。通常の本番API契約のみを知る | 中継の存在・UATを知らない |
 | Private API Gateway | private ingress、method/path、resource policy、payload制限 | 5xx/timeoutは中継障害として監視 |
-| Lambda⑥ Payload Guard | REQUEST authorizerとしてbodyなしでContent-Length、path/query、header valueの長さを検証し、許容sizeだけintegrationへ進める。Common VPC isolated subnetからCloudWatch Logs VPCEだけへ通信 | body-bearing requestのContent-Length欠落/重複/不正/超過、bodyless operationへのbody、path/query/header予算超過はProd到達前に拒否。header値をログに出さない。AWSのContent-Length/Chunked/header表現とegress制限はPhase 1 PoC/CDK Assertions gate |
+| Lambda⑥ Payload Guard | REQUEST authorizerとしてbodyなしでContent-Length、path/query、header valueの長さを検証し、許容sizeだけintegrationへ進める。Common VPC isolated subnetからCloudWatch Logs VPCEだけへ通信 | body-bearing requestのContent-Length欠落/重複/不正/超過、bodyless operationへのbody、path/query/header予算超過はProd到達前に拒否。header値をログに出さない。AWSのContent-Length/Chunked/header表現とegress制限はPhase 3 PoC/CDK Assertions gate |
 | Lambda① | auth gate、prod同期転送、mask、AppConfig判定、failover gap gate/freshness読取、SQS送信、構造化ログ | 本番応答を優先。mask/SQS/route-control/failover gap gateの失敗または150秒超のstale stateはUATだけ抑止 |
 | SQS FIFO | UATバッファ、MessageGroup単位の順序、DLQ | UAT障害時も本番から隔離 |
 | Lambda② | UAT認証付与、論理リクエスト単位の永続HTTP試行枠予約（最大4回）、HTTP分類/再試行、failover gate/freshness確認とMain ESM停止、failure queue、メトリクス | 4枠消費後はSQS再配信でもUAT HTTPを行わず隔離保存だけを再試行。gate OPENまたは150秒超のstale stateではUAT I/Oなし・Main ESM停止。重複はDBで吸収 |

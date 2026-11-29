@@ -111,3 +111,18 @@ Architect、Security、SRE、Cost、Code/QAを独立コンテキストで再起�
 | L-06 | Low | migration test evidence | freeze artifact digest、1秒probe、keep-alive、auth結果、mirror停止/再開時刻をstrategyへ追加 | migration strategy mutation、checker |
 
 この修正候補を固定した後、変更Invariantのownerと隣接cross-cut reviewerを同一SHAで再確認する。今回の再確認batchでは開始/完了UTC時刻と役割別所要時間を記録する。修正前candidateの承認は流用しない。
+
+## 2026-11-29 同一候補 e2839f1 のレビューと対応
+
+Architect、Security/機密情報、SRE、Cost、Code、QAの6役が候補 `e2839f15cb47a36e3ec3473ff4547d84193f59e5` をレビューした。原票はCritical 0、High 1、Medium 14、Low 6（重複集約前）。開始/完了時刻の証跡は未取得。
+
+| 区分 | 問題と影響 | 対応と再確認箇所 |
+|---|---|---|
+| High / SRE | Runbook手順4のCOMPLETE分岐が、手順6にしかないround上限を通らず解除・削除・ESM再開に進める | [共通予約・完了手順](../operations/runbooks.md)を先に通す。永続counter、recoveryId、operatorの予約権限、Lambda④の検証責務をそろえ、TC-029に両分岐と中断を追加した。 |
+| Medium / Security | 候補PRがmanifestも変更すると、許可先を書き換えられる | [移行設計](../operations/migration.md)で保護baseからmanifestとvalidatorを読み、候補は比較対象として扱う。実際のrequired checkはPhase 1の作業。 |
+| Medium / Architect・QA | 5 MiB event上限、method ARN quota、HTTP拒否層が区別されていない | [API設計](../design/api-proxy.md)とTC-037をそろえ、AWS実経路と合成fixtureを分けた。 |
+| Medium / QA | p95と移行継続性の試験で、計測の母集団・時点や判定式が不足 | [TC-004/021](../testing/test-case-records.md)に外部HTTPと内部区間、p95差分、UTC時刻、連続失敗の測り方を記録した。 |
+| Medium・Low / Code | 複数文書から要件を同時削除できる。短い誤記、リンクのtitle、依存リンク欠落、同名テストを検出できない | [静的チェッカー](../../scripts/verification/phase0-consistency.py)の要件集合・リンク・AST検査を更新した。 |
+| Medium・Low / Cost | 月間時間・接続点数が複数箇所でずれ得る。RDS削除時のバックアップ保持方針が不明 | [コストと保持](../cost/estimate.md)に承認済みmanual snapshotと削除時の既定を記載し、月間時間・endpoint数の照合を追加した。 |
+
+修正前に5件の回帰が失敗したことを確認した。COMPLETE分岐の副作用、TC-037のrequest event記載、短い要件参照、月間時間、Markdownタイトルが対象。修正後の静的チェックはAWS動作の証明には使わない。

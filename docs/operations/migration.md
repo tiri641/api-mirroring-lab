@@ -31,6 +31,6 @@ CloudFormation/CDKの変更状態、ECS deployment、Lambda Alias、ECR SHA、Cl
 
 ## 設計上の注意
 
-Service A freeze manifestのruntime設定例外は`SERVICE_B_BASE_URL`だけとし、その値は`allowedServiceBOrigins`に完全一致するHTTPS originに制限する。URLはscheme/host/portを正規化して照合し、userinfo、path、query、fragment、wildcard、suffix matchを拒否する。現在の許可originは`https://api.example.internal`のみであり、DNS FailoverによりRelay/Prod ALBへ解決する。CIは変更後の値をmanifestと照合し、未登録host/portやSecret ARN変更を拒否する。認証Secret ARNの変更は接続先例外に含めない。routine Bearer rotationは固定ARNのSecrets Manager version更新とService A task置換で行い、manifest外の変更として扱わない。
+Service A freeze manifestのruntime設定例外は`SERVICE_B_BASE_URL`だけとし、その値は`allowedServiceBOrigins`に完全一致するHTTPS originに制限する。URLはscheme/host/portを正規化して照合し、userinfo、path、query、fragment、wildcard、suffix matchを拒否する。現在の許可originは`https://api.example.internal`のみであり、DNS FailoverによりRelay/Prod ALBへ解決する。CIは保護されたbase commitのmanifestと同じcommitのvalidatorを読み取り専用で取り出し、候補からは比較対象のファイルと値だけを読み取る。workflowとrequired checkは保護環境で管理し、候補のworkflowやスクリプトを信頼する処理では実行しない。validatorには`--trusted-manifest`でbaseのmanifest、`--value`で候補の値を渡す。baseに承認済みmanifestがない場合は失敗させ、初回固定だけは別の承認で保護ブランチに記録する。allowlist更新を伴う接続先変更は承認済みbaseに反映してから別PRで評価する。CIは未登録host/portやSecret ARN変更を拒否する。認証Secret ARNの変更は接続先例外に含めない。routine Bearer rotationは固定ARNのSecrets Manager version更新とService A task置換で行い、manifest外の変更として扱わない。
 
 Route 53の切替はHTTPを移送しない。クライアントDNSキャッシュ、既存TCP、Service AのHTTP client retryにより観測されるRTOは変動するため、TC-002/026で実測し、目標未達なら要件承認を再取得する。

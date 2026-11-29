@@ -6,15 +6,13 @@
 
 ## 現在の作業
 
-- 2026-11-29時点の固定候補 `c8ea527931e8b729401df2854cce362d5a939722` を、Architect、Security/機密情報、SRE、Cost、Code、QAの6役が同じbase `557fd0d6ea295ae2c1826c0ef7887feb59643499` からの全差分でレビューした。指摘はCritical 0、High 0、Medium 10、Low 6（重複統合後）。Costは指摘なし。詳細と処置はレビュー記録へ追記する。
-- 今回の修正範囲は、Private APIのheader値8,000-byte/URL 8,192-character境界、PoCを必須とするDNS cutover gate、Lambda⑥のCloudWatch Logs endpoint限定egress、manual Group reopen counterの原子的予約、性能計測の分解、migration継続性の証跡、およびチェッカーの偽陰性である。
-- 修正を始める前に、各findingを再現するmutation regressionを追加し、既存checkerが安全側契約の欠落を検知しないRedを確認する。正本、IAM/SG、Runbook、受入台帳、test strategy、consistency matrix、checker、agent契約をInvariant単位で一括更新し、旧値・欠落・不正入力を個別に検知できることを確認する。
-- レビューの抜けを防ぐため、整合性表を実装可能な不変条件台帳として拡張し、静的チェッカーは集合一致だけでなく要件IDの一意性、完全なID token境界、個別の受入/record/strategy条件、APIのAWS quota数値、Lambda egress/IAM/運用gateを検査する。レビューは同一candidate SHAの固定batchで実施し、指摘集約後に変更Invariantだけを新SHAで再確認する。
-- `.github/agents/README.md`と役割別契約を今回の見落としに合わせて更新する。全役が同じ48ファイルを重複精読するのではなく、同じ不変条件台帳から担当範囲と隣接契約を割り当て、Cost等の専門レビューは変更範囲に応じて起動する。指摘は行・発生条件・影響・修正案・関連契約/TCを必須にし、レビュー中の差分を固定する。
-- 過去のレビューbatch所要時間は記録がなく、遡及推定しない。今回以降はcandidate/base SHA、batch開始/完了UTC、役割別所要時間、finding数、初回検出から再確認までの回数をレビュー記録へ残す。
-- 文書修正後に静的チェッカー、mutation regression、Service A freeze validator、Markdown diff、secret-scan workflow YAMLを確認する。レビュー対象SHA、役割、Critical/High/Medium/Low、根本原因、対応、再レビュー結果を記録し、全差分を独立レビューする。レビュー中は差分を固定し、変更後は影響役へ同一batch・新SHAで再レビューを依頼する。
-- Critical/High 0、Mediumを修正または理由付きで解消、Lowを処置、実施していないテストを未実施と記録した後、既存PR #1を更新し、依頼済みのPR mergeまで確認する。
-- Phase 1実装、AWSリソース作成、AWS上の負荷/障害試験は行わない。
+候補 `e2839f15cb47a36e3ec3473ff4547d84193f59e5` の6役レビューで受領した指摘（集約前 Critical 0 / High 1 / Medium 14 / Low 6）を一括で処置する。Highは、手動再送のCOMPLETE経路がGroup round上限を通らず解除可能な点。
+
+1. 現行候補に対して手動再送の迂回、受入条件の欠落、チェッカーの偽陰性を再現する。
+2. 手動再送の両分岐を同じ予約・完了手順へ統合する。SQS・台帳・IAM・Runbook・TC-029を同期する。
+3. TC-004/021/037の判定と計測を具体化し、Service A固定の信頼境界、コストの基準数量と削除後保持を整理する。
+4. 静的チェックとmutation回帰を実行し、分岐ごとの副作用を追う手順をエージェント契約に追加する。
+5. 固定した修正候補を変更範囲の担当者が独立再レビューし、Critical/High解消を確認後、PR #1に反映する。Phase 1の開始は設計承認後とする。
 
 ## 完了条件
 
@@ -23,7 +21,7 @@
 - 要件/トレーサビリティ/基本設計/詳細設計/ADR/テスト/コスト/運用文書。
 - AWS公式資料による実現可能性と制約の確認。
 - Architect/Security/SRE/Costの独立レビューと指摘記録。
-- Critical/Highを解消または「Phase 1開始前の承認待ち」として明記。
+- Critical/Highを解消し、残る設計判断を承認事項として明記。
 - AWSリソース操作、実装、負荷試験、障害試験を実施していないことの明記。
 
 ## Phase 1以降のGate

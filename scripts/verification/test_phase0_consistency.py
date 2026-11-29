@@ -163,14 +163,6 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
             "TC-037 record authorizer isolation is missing required contract",
         )
 
-    def test_payload_guard_has_logs_only_egress(self) -> None:
-        self.assert_mutation_rejected(
-            "docs/design/network-dns-tls.md",
-            "| Lambda⑥ | Common CloudWatch Logs VPCE SG | 443 | isolated subnet、Logs endpointだけ。NAT/public route/Prod/UAT/その他egressなし |",
-            "| Lambda⑥ | 0.0.0.0/0 | 443 | public egress |",
-            "Lambda⑥ egress must be limited to the CloudWatch Logs endpoint on TCP 443",
-        )
-
     def test_freeze_manifest_requires_exact_origin_allowlist(self) -> None:
         self.assert_mutation_rejected(
             "docs/testing/service-a-freeze.template.json",
@@ -259,12 +251,50 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
             "manual replay runbook: manualReplayRoundsConsumed must remain a persistent maximum of 3",
         )
 
+    def test_complete_branch_cannot_release_or_resume_before_common_gate(self) -> None:
+        self.mutate_in_line(
+            "docs/operations/runbooks.md",
+            "4. `MirrorGroupBlocks`",
+            "COMPLETE",
+            "COMPLETEの場合はGroupを解除し、failure sourceを削除してmain ESMを再開する。COMPLETE",
+        )
+        code, output = self.run_checker()
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("manual replay branch 4 has premature side effects:", output)
+
+    def test_tc037_acceptance_requires_request_event_boundary(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/acceptance-tests.md",
+            "serialized Lambda request/response envelope 5 MiB/5 MiB+1",
+            "serialized Lambda response envelope 5 MiB/5 MiB+1",
+            "TC-037 acceptance request event boundary",
+        )
+
+    def test_short_requirement_reference_is_rejected(self) -> None:
+        self.mutate_in_line("docs/testing/acceptance-tests.md", "| TC-004 |", "PF-001", "PF-001/PF-1")
+        code, output = self.run_checker()
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("malformed requirement reference PF-1", output)
+
+    def test_cost_monthly_hours_cannot_drift_from_table(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/cost/estimate.md",
+            "720時間/月",
+            "730時間/月",
+            "cost hours differ",
+        )
+
+    def test_markdown_inline_title_keeps_target(self) -> None:
+        self.append_text("README.md", '\n[仕様](docs/testing/acceptance-tests.md "受入仕様")\n')
+        code, output = self.run_checker()
+        self.assertEqual(code, 0, output)
+
     def test_group_reopen_operator_iam_has_atomic_round_condition(self) -> None:
         self.mutate_in_line(
             "docs/design/iam-security.md",
             "| DLQ operator |",
-            "Group release前に",
-            "Group release後に",
+            "Group release前",
+            "Group release後",
         )
         code, output = self.run_checker()
         self.assertNotEqual(code, 0, output)

@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+import ast
 import json
 import re
 import sys
@@ -13,13 +14,13 @@ from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 TC_ID_RE = re.compile(r"TC-\d{3}")
 TC_REFERENCE_RE = re.compile(r"(?<![A-Za-z0-9-])TC-\d{3}(?![A-Za-z0-9-])")
-TC_REFERENCE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])TC-\d{3}[A-Za-z0-9-]+")
+TC_REFERENCE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])TC-[A-Za-z0-9-]+")
 TC_PREFIX_RE = re.compile(r"^TC-")
 REQ_ID_RE = re.compile(r"(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-\d{3}")
 REQ_REFERENCE_RE = re.compile(r"(?<![A-Za-z0-9-])(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-\d{3}(?![A-Za-z0-9-])")
-REQ_REFERENCE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-\d{3}[A-Za-z0-9-]+")
+REQ_REFERENCE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-[A-Za-z0-9-]+")
 REQ_PREFIX_RE = re.compile(r"^(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-")
-MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+MD_LINK_RE = re.compile(r'''\[[^\]]*\]\([ \t]*(<[^>]+>|[^\s)]+)(?:[ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*\)''')
 MD_REFERENCE_DEF_RE = re.compile(r"(?m)^ {0,3}\[([^\]]+)\]:[ \t]*(<[^>]+>|\S+)")
 ERRORS: list[str] = []
 
@@ -75,12 +76,16 @@ def numeric_table_limit(text: str, label: str, unit: str) -> int | None:
 
 def extract_tc_references(label: str, cell: str) -> set[str]:
     for malformed in TC_REFERENCE_TOKEN_RE.findall(cell):
+        if TC_ID_RE.fullmatch(malformed):
+            continue
         fail(f"{label} contains malformed TC reference {malformed}")
     return set(TC_REFERENCE_RE.findall(cell))
 
 
 def extract_requirement_references(label: str, cell: str) -> set[str]:
     for malformed in REQ_REFERENCE_TOKEN_RE.findall(cell):
+        if REQ_ID_RE.fullmatch(malformed):
+            continue
         fail(f"{label} contains malformed requirement reference {malformed}")
     return set(REQ_REFERENCE_RE.findall(cell))
 
@@ -149,6 +154,15 @@ def check_tc_documents() -> None:
             fail(f"duplicate requirement {req} in requirements table")
         seen_requirement_ids.add(req)
     requirement_ids = set(requirement_row_ids)
+    families = {"FR": 13, "AV": 5, "PF": 4, "SE": 4, "OP": 3, "CO": 1, "MG": 1, "CT": 1, "QA": 1}
+    expected_requirements = {
+        f"{family}-{number:03d}"
+        for family, count in families.items()
+        for number in range(1, count + 1)
+    }
+    if requirement_ids != expected_requirements:
+        fail(f"requirements inventory mismatch: missing={sorted(expected_requirements - requirement_ids)}, "
+             f"unexpected={sorted(requirement_ids - expected_requirements)}")
     if set(trace_req_map) != requirement_ids:
         fail(
             "requirement set mismatch: "
@@ -223,12 +237,27 @@ def check_invariant_registry() -> None:
     for unexpected in sorted(set(registry) - expected_ids):
         fail(f"unregistered invariant ID {unexpected}; update checker and regression set")
 
-    test_sources = "\n".join(
-        item.read_text(encoding="utf-8")
-        for item in (ROOT / "scripts/verification").glob("test_*.py")
-    )
+    test_symbols = set()
+    for item in (ROOT / "scripts/verification").glob("test_*.py"):
+        for cls in (node for node in ast.parse(item.read_text(encoding="utf-8")).body if isinstance(node, ast.ClassDef)):
+            test_symbols.add(cls.name)
+            seen = set()
+            for method in (node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")):
+                if method.name in seen:
+                    fail(f"{item.name}: duplicate test {cls.name}.{method.name}")
+                seen.add(method.name)
+            test_symbols.update(seen)
+    required_dependencies = {
+        "INV-MANUAL-REPLAY": {"../design/iam-security.md", "../design/masking-idempotency.md", "../operations/runbooks.md",
+                              "../testing/acceptance-tests.md", "../testing/test-case-records.md", "../testing/test-strategy.md"},
+        "INV-API-PAYLOAD": {"../design/iam-security.md", "../design/network-dns-tls.md", "../operations/migration.md"},
+        "INV-SERVICE-A-FREEZE": {"../../scripts/verification/service_a_freeze.py", "../operations/migration.md"},
+    }
     checker_source = Path(__file__).read_text(encoding="utf-8")
     for invariant_id, cells in registry.items():
+        dependencies = set(MD_LINK_RE.findall(cells[2]))
+        if not dependencies or not required_dependencies.get(invariant_id, set()) <= dependencies:
+            fail(f"{invariant_id} is missing dependency links")
         if not cells[1].strip() or not cells[2].strip() or not cells[3].strip() or not cells[4].strip():
             fail(f"{invariant_id} must declare source, dependencies, TC, and regression guard")
         if not TC_REFERENCE_RE.search(cells[3]) and "TC-001〜TC-037" not in cells[3]:
@@ -237,7 +266,7 @@ def check_invariant_registry() -> None:
         if not regressions:
             fail(f"{invariant_id} must name a runnable regression or checker")
         for regression in regressions:
-            if regression.startswith("test_") and regression not in test_sources:
+            if not regression.startswith("check_") and regression not in test_symbols:
                 fail(f"{invariant_id} regression test is missing: {regression}")
             if regression.startswith("check_") and regression not in checker_source:
                 fail(f"{invariant_id} checker function is missing: {regression}")
@@ -315,6 +344,8 @@ def check_cross_document_invariants() -> None:
         "Request combined header values maximum": (numeric_table_limit(api, "Request combined header values maximum", "bytes"), 7_500),
         "Private API URL hard maximum": (numeric_table_limit(api, "Private API URL hard maximum", "characters"), 8_192),
         "Private API combined header values hard quota": (numeric_table_limit(api, "Private API combined header values hard quota", "bytes"), 8_000),
+        "REST API method ARN hard quota": (numeric_table_limit(api, "REST API method ARN hard quota", "bytes"), 1_600),
+        "Serialized Lambda① request/response envelope maximum": (numeric_table_limit(api, "Serialized Lambda① request/response envelope maximum", "MiB"), 5),
         "Reserved authority/stage/mapping overhead": (numeric_table_limit(api, "Reserved authority/stage/mapping overhead", "characters"), 1_192),
     }
     for label, (actual, expected) in numeric_limits.items():
@@ -382,7 +413,20 @@ def check_cross_document_invariants() -> None:
         " ".join(acceptance_029),
         ("ESM Disabled", "executions=0", "in-flight=0", "version一致", "manualReplayAttemptsConsumed", "manualReplayRoundsConsumed", "4回目"),
     )
-    require_text("manual replay runbook Group round reservation", runbooks, ("Group解除の直前", "manualReplayRoundsConsumed < 3", "round counterを原子的に+1予約", "operator actor", "予約後crashでも枠を戻さない"))
+    replay_section = runbooks.split("## DLQ/Failure Queue再送", 1)[-1].split("\n## ", 1)[0]
+    steps = dict(re.findall(r"^(\d+)\. (.+)$", replay_section, re.MULTILINE))
+    for step in ("4", "6"):
+        for effect in ("Groupを解除", "Group解除", "failure sourceを削除", "failure source削除", "main ESMを再開", "main ESM再開"):
+            if effect in steps.get(step, ""):
+                fail(f"manual replay branch {step} has premature side effects: {effect}")
+    require_text("manual replay runbook Group round reservation", steps.get("5", ""), (
+        "両分岐共通", "manualReplayRoundsConsumed < 3", "round counterを原子的に+1予約",
+        "operator actor", "recoveryId", "予約後crashでも枠を戻さない", "すべて0回"))
+    require_text("manual replay Invoke gate", steps.get("6", ""), ("有効な予約", "RESOLVED_NO_REPLAY"))
+    require_text("manual replay shared finalization", steps.get("7", ""), (
+        "両分岐共通", "同じ予約の所有者だけ", "解除確定と終端記録を照合してから", "最後にmain ESMを再開"))
+    require_text("manual replay persistent control row", (ROOT / "docs/design/masking-idempotency.md").read_text(encoding="utf-8"), (
+        "manualReplayRoundsConsumed", "新規作成時は数値0", "既存行の欠落は未検証として停止", "recoveryId"))
     dlq_operator_rows = [line for line in iam.splitlines() if line.startswith("| DLQ operator |")]
     if len(dlq_operator_rows) != 1:
         fail("IAM design must contain exactly one DLQ operator role row")
@@ -418,10 +462,11 @@ def check_cross_document_invariants() -> None:
     require_text("TC-037 proxy boundaries", " ".join(record_037), ("2 MiB/2 MiB+1", "path+query 7000/7001 characters", "combined header values 7500/7501 UTF-8 bytes", "absolute URL 8192/8193 characters", "Gateway hard-quota header values 8000/8001 bytes", "5 MiB/5 MiB+1"))
     require_text("TC-037 acceptance proxy boundaries", " ".join(acceptance_037), ("2 MiB/2 MiB+1", "path+query 7000/7001 characters", "combined header values 7500/7501 UTF-8 bytes", "absolute URL 8192/8193 characters", "combined header values 8000/8001 bytes"))
     require_text("TC-037 acceptance authorizer isolation", " ".join(acceptance_037), ("Content-Length", "Lambda①", "Prod HTTP", "0回", "chunked", "DNS切替を禁止"))
-    require_text("TC-037 record authorizer isolation", " ".join(record_037), ("Content-Length", "Lambda①", "Prod HTTP", "0回", "chunked", "DNS切替を禁止"))
+    require_text("TC-037 record authorizer isolation", " ".join(record_037), ("Content-Length", "Lambda① invokeとProd HTTPが0回", "chunked", "DNS切替を禁止"))
     require_text("TC-015 acceptance authorizer IAM", " ".join(acceptance_015), ("Lambda①〜⑥", "Lambda⑥", "API invoke resource policy限定", "isolated subnet", "CloudWatch Logs VPCE egressだけ", "steady-state EC2 permissionsなし"))
     require_text("TC-015 record authorizer IAM", " ".join(record_015), ("Lambda①〜⑥", "Lambda⑥", "resource-based invoke permission", "isolated subnet", "Logs VPCE only", "steady-state EC2 ENI permissionなし"))
 
+    require_text("Service A trusted freeze source", migration, ("保護されたbase commitのmanifest", "同じcommitのvalidator", "--trusted-manifest", "baseに承認済みmanifestがない場合は失敗"))
     if freeze.get("allowedRuntimeConfigPaths") != ["SERVICE_B_BASE_URL"]:
         fail("Service A freeze exceptions must allow SERVICE_B_BASE_URL only")
     if freeze.get("allowedServiceBOrigins") != ["https://api.example.internal"]:
@@ -430,7 +475,7 @@ def check_cross_document_invariants() -> None:
         fail("Service A freeze exceptions must not allow changing the authentication Secret ARN")
 
     for label, cells in (("acceptance", acceptance_004), ("record", record_004)):
-        require_text(f"TC-004 performance {label}", " ".join(cells), ("p50", "p95", "p99", "同期Prod HTTP", "SQS enqueue待ち時間", "300ms"))
+        require_text(f"TC-004 performance {label}", " ".join(cells), ("p50", "p95", "p99", "同期Prod HTTP", "SQS enqueue待ち時間", "300ms", "本文読取完了", "成功応答のp95", "direct baseline p95を引き", "percentileは足さず"))
     require_text("PF-001 strategy measurement", strategy, ("prodHttpDurationMs", "sqsEnqueueDurationMs", "runId", "Logs Insights", "Correlation IDをmetric dimensionにしない"))
     require_text("PF-001 observability fields", retry, ("prodHttpDurationMs", "sqsEnqueueDurationMs", "monotonic clock", "Correlation ID", "p50/p95/p99"))
     require_text("manual replay test strategy", strategy, ("manualReplayAttemptsConsumed", "manualReplayRoundsConsumed", "異なるfailure record", "予約後crash", "ESM Disabled", "in-flight=0", "UAT HTTP 0回"))
@@ -438,9 +483,14 @@ def check_cross_document_invariants() -> None:
     require_text("TC-017 alarm acceptance", " ".join(tc017), ("0/1 breach", "2/3", "3/3"))
     require_text("TC-021 migration record", " ".join(record_021), ("1秒間隔", "最大連続gap", "失敗数", "auth成功結果", "mirror停止/再開時刻", "停止継続時間"))
     require_text("TC-021 migration test strategy", strategy, ("freeze artifact digest", "1秒間隔", "keep-alive", "認証結果", "mirror停止/再開時刻"))
+    for label, cells in (("acceptance", table_row(acceptance_rows, "TC-021")), ("record", record_021)):
+        require_text(f"TC-021 {label} timestamps", " ".join(cells), ("INSYNC", "RFC 3339", "最初の切替先での認証付き成功", "最大連続失敗probe数"))
     require_text("migration cutover PoC gate", migration, ("TC-037 PoC合格記録", "失敗・未実施・結果不明ならDNSを変更しない"))
 
     for label, cells in (("acceptance", acceptance_037), ("record", record_037)):
+        require_text(f"TC-037 {label} request event boundary", " ".join(cells), (
+            "serialized Lambda request/response envelope 5 MiB/5 MiB+1", "合成event/response fixture",
+            "Lambda①に到達した場合にProd前413", "method ARN 1600/1601 bytes", "超過時414"))
         require_text(f"TC-037 {label} response size boundary", " ".join(cells), ("Prod response body 2 MiB/2 MiB+1", "response envelope 5 MiB/5 MiB+1", "bodyなしsanitized 502"))
 
     require_text("encryption design", iam, ("CloudWatch LogsはCloudWatch Logsの標準サービス管理暗号化", "`SSE-SQS`", "Customer managed KMS keyおよびSQS `SSE-KMS`は採用しない"))
@@ -515,6 +565,23 @@ def check_encryption_cost_modes() -> None:
             fail(f"cost encryption contract is missing: {mode}")
 
 
+def check_cost_inputs() -> None:
+    estimate = (ROOT / "docs/cost/estimate.md").read_text(encoding="utf-8")
+    # The first, pricing-table, and scenario references all denote a full planning month.
+    month_hours = re.findall(r"(\d+)時間/月|月額（(\d+)h）|1か月（(\d+)時間）|\| (\d{3,})時間連続 \|", estimate)
+    if len(month_hours) != 4 or any(next(filter(None, match)) != "720" for match in month_hours):
+        fail("cost hours differ from the 720-hour planning month")
+    profile = re.search(r"Common (\d+)、Prod (\d+)、UAT (\d+)、計(\d+) endpoint-AZ", estimate)
+    pricing = re.search(r"\| Interface Endpoint \| (\d+) endpoint-AZ × ", estimate)
+    adr = (ROOT / "docs/adr/008-lab-cost-profile.md").read_text(encoding="utf-8")
+    if profile is None or pricing is None:
+        fail("cost endpoint quantities are missing")
+        return
+    common, prod, uat, total = map(int, profile.groups())
+    if common + prod + uat != total or int(pricing.group(1)) != total or f"Common {common}、Prod {prod}、UAT {uat}の計{total} endpoint-AZ" not in adr:
+        fail("cost endpoint quantities differ between the profile, table, and ADR")
+
+
 def check_secret_scan_workflow() -> None:
     workflow = (ROOT / ".github/workflows/secret-scan.yml").read_text(encoding="utf-8")
     required = (
@@ -541,6 +608,7 @@ def main() -> int:
     check_markdown()
     check_review_freeze_procedure()
     check_encryption_cost_modes()
+    check_cost_inputs()
     check_secret_scan_workflow()
     if ERRORS:
         for error in ERRORS:

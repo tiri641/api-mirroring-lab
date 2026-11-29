@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import importlib.util
+import json
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -56,6 +59,32 @@ class ServiceAEndpointAllowlistTests(unittest.TestCase):
             manifest.write_text("[]", encoding="utf-8")
             with self.assertRaises(ValueError):
                 FREEZE.validate_manifest_endpoint(manifest, "https://api.example.internal")
+
+    def test_candidate_allowlist_does_not_authorize_its_own_endpoint(self) -> None:
+        candidate_endpoint = "https://unapproved.example.internal"
+        with tempfile.TemporaryDirectory(prefix="service-a-freeze-") as temp_dir:
+            base = Path(temp_dir) / "base.json"
+            candidate = Path(temp_dir) / "candidate.json"
+            for path, origins in ((base, self.allowed), (candidate, [candidate_endpoint])):
+                path.write_text(json.dumps({
+                    "allowedRuntimeConfigPaths": ["SERVICE_B_BASE_URL"],
+                    "allowedServiceBOrigins": origins,
+                }), encoding="utf-8")
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--trusted-manifest", str(base), "--value", candidate_endpoint],
+                cwd=temp_dir,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 1, result.stderr)
+            self.assertIn("endpoint origin is not in the reviewed allowlist", result.stderr)
+            result = subprocess.run(
+                [sys.executable, str(SCRIPT), "--trusted-manifest", str(base), "--value", self.allowed[0]],
+                cwd=temp_dir,
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(result.returncode, 0, result.stderr)
 
     def test_path_query_fragment_and_http_are_rejected(self) -> None:
         for value in (

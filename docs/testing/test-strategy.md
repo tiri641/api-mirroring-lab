@@ -29,14 +29,14 @@
 - AppConfig取得失敗は本番継続・UAT停止。
 - mask失敗/SQS timeoutは本番レスポンスを保持し、fire-and-forgetしない。
 - 408/425/429/500/502/503/504/timeoutはsequence台帳の永続`httpAttemptSlotsConsumed`で論理リクエスト全体4 HTTP試行まで。各送信前に条件付きslot予約し、SQS再配信/record保存失敗後も超過しないことを統合テストと合成fault serverで確認する。枠消費後は隔離record保存だけを再試行する。501/505を含むその他の4xx/5xxと400/401/403/404/412/415/422は再試行しない。409はIdempotency-Key再利用時の異なるhashとして隔離し、同一hashは元の2xx/204と`Idempotency-Replayed: true`で返す。
-- Performance suiteはProd p95をdirect baseline / relay mirror off / mirror normal / UAT delay / queue backlog / UAT stoppedの各条件で独立計測し、UAT遅延や滞留の障害分離中もProd p95/error rateを比較する。各runは`runId`とUTC開始/終了をk6証跡へ記録する。Lambda①は単調時計でProd HTTP呼出し開始〜bounded response読取完了を`prodHttpDurationMs`、SQS SendMessage開始〜応答完了を`sqsEnqueueDurationMs`としてrequest logへ別記録する。Logs Insightsでrun時間窓の各p50/p95/p99を集計し、Correlation IDでk6 sampleとrequest logを照合する。Correlation IDをmetric dimensionにしない。
+- Performance suiteはProd p95をdirect baseline / relay mirror off / mirror normal / UAT delay / queue backlog / UAT stoppedの各条件で独立計測し、UAT遅延や滞留の障害分離中もProd p95/error rateを比較する。判定値は同じCommon VPCのk6 clientで単調時計によりHTTP呼出し開始から応答本文読取完了まで計測した成功応答のp95。各runのp95からdirect baseline p95を引き、300ms以下か判定する。失敗/timeoutは別に計数し、成功サンプルが1,000未満なら評価不能。内部区間のpercentileは足さず、Correlation IDで個別requestを突合する。 各runは`runId`とUTC開始/終了をk6証跡へ記録する。Lambda①は単調時計でProd HTTP呼出し開始〜bounded response読取完了を`prodHttpDurationMs`、SQS SendMessage開始〜応答完了を`sqsEnqueueDurationMs`としてrequest logへ別記録する。Logs Insightsでrun時間窓の各p50/p95/p99を集計し、Correlation IDでk6 sampleとrequest logを照合する。Correlation IDをmetric dimensionにしない。
 - 同じIdempotency-Keyの再送でDB効果が1回。HMAC keyはproject epoch中固定し、in-place rotationは行わない。UAT idempotency rowは60日以上保持し、保証期間経過後の再利用は契約対象外とする。
 - 同一MessageGroupの順序、異なるGroupの並列。
-- `MirrorGroupBlocks`の条件付きblock、blocked後続の保全、先行再送成功後の監査付き解除、manual replay最大回数。Replay Redではfailure recordの`manualReplayAttemptsConsumed`とGroupの`manualReplayRoundsConsumed`の永続counter、異なるfailure recordを跨ぐ3 round上限、Group release前のactor付きatomic reservation、予約後crashでも枠を戻さない条件を確認する。ESM Disabled・Lambda② executions=0・in-flight=0・UAT version一致を確かめ、gate不一致時はUAT HTTP 0回であることを確認する。
+- `MirrorGroupBlocks`の条件付きblock、blocked後続の保全、先行再送成功後の監査付き解除、manual replay最大回数。Replay Redではfailure recordの`manualReplayAttemptsConsumed`とGroupの`manualReplayRoundsConsumed`の永続counter、異なるfailure recordを跨ぐ3 round上限、Group release前のactor付きatomic reservation、予約後crashでも枠を戻さない条件を確認する。ESM Disabled・Lambda② executions=0・in-flight=0・UAT version一致を確かめ、gate不一致時はUAT HTTP 0回であることを確認する。両分岐でGroup roundをInvoke/解決前に予約する。上限到達後のCOMPLETE/未完了はInvoke・Group解除・failure source削除・main ESM再開がすべて0回。同じrecoveryIdの処理再開と異なる所有者の競合、予約/解除/削除後のcrashを試す。
 - 生PII/token/bodyがログ/SQS/DLQにない。
 - Retry Redは各Lambda invokeの27秒deadline、remaining timeが8秒ちょうどなら許可・8秒未満ならHTTPを開始しない境界を確認する。SQS再配信後も論理HTTP枠が保持される。
 - Lambda⑥ REQUEST authorizerはbodyを受け取らず、Content-Lengthと全header valueのUTF-8 byte長だけを検査し、event/header値をserialize/logしない。Lambda⑥をisolated subnetへ配置し、CloudWatch Logs VPCE SGのTCP 443だけへのegress、NAT/public routeなし、steady-state EC2 ENI permissionなしをCDK Assertionsで確認する。API resource policyは対象REST APIに限定し、Lambda①/Prodへ到達させない。Content-Length/chunked/header/path/URLのPoCが不成立なら接続先を切り替えない。
-- TC-021 migration continuityはService A freeze artifact digestを確認し、既存UI/API呼出しをPlaywrightで1秒間隔に継続する。既存keep-alive接続の再利用、認証結果、失敗数、最大連続gap、mirror停止/再開時刻・停止継続時間を同じUTC時系列の証跡へ記録する。テスト専用retryを追加しない。
+- TC-021 migration continuityはService A freeze artifact digestを確認し、既存UI/API呼出しをPlaywrightで1秒間隔に継続する。既存keep-alive接続の再利用、認証結果、失敗数、最大連続gap、mirror停止/再開時刻・停止継続時間を同じUTC時系列の証跡へ記録する。テスト専用retryを追加しない。各切替方向のDNS変更申請時刻とINSYNC、最後の切替前成功、最初の切替先での認証付き成功、ミラー停止/再開の実効UTC時刻をRFC 3339で記録する。最大連続gapは最大連続失敗probe数と前後の成功間隔を併記し、片側成功なしは未確定とする。
 - `Host`/absolute URLでSSRFできない。
 - Route 53のPrimary/Secondaryの証明書、auth、contractが一致する。
 - DNS Firewallで各VPCの必要FQDN/CNAME chainだけが許可され、未許可名がblockされてもQNAMEが通常ログ・Alarmへ漏れない。Firewallのfail-closed挙動がProd依存DNSへ与える影響を分離検証する。
@@ -48,6 +48,8 @@ Red/Greenの証跡には、テストファイル、実行コマンド、意図�
 DNS Firewall・VPC・Route 53の実動作、障害注入、AWS上の性能測定はPhase 0では実行しない。設計とCDK AssertionsをPhase 2以降に追加し、実AWS試験は対象アカウント、対象リソース、費用上限、承認記録を確認してから行う。
 
 ## 4. CI Gate案
+
+TC-024は、候補がmanifestの許可先と候補設定を同時に変更しても、保護baseのmanifestとvalidatorで未承認originを拒否することを確認する。承認済みbase manifestが取得できない場合も失敗させる。
 
 PR必須チェックは、`npm ci` → ESLint → Prettier check → TypeScript strict typecheck → unit/coverage → Testcontainers integration → contract → CDK Assertions → cdk synth → Docker build → dependency audit → Service A freeze checkとする。要件ID・TC IDのトレーサビリティlintも実行し、受入テストに記載されたすべての要件IDが対応表にあり、存在しないTC/要件IDや未リンクの組合せがないことを検証する。各stepが非0終了、coverage閾値未達、CDK diff未承認、freeze差分、dependency audit high/critical、traceability不整合でPRを失敗扱いにする。AWS deployは別workflowで、`id-token: write`とEnvironment approval後だけ実行する。デプロイ後はhealth/contract/E2E smokeを必須とする。
 
