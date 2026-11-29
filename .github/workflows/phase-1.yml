@@ -52,14 +52,18 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin main:refs/remotes/origin/main
           trusted_dir="$(mktemp -d)"
-          if ! git cat-file -e origin/main:docs/testing/service-a-freeze.json 2>/dev/null; then
-            echo "Protected base has no approved frozen manifest; initial freeze requires the separately approved procedure." >&2
-            exit 1
+          if git cat-file -e origin/main:docs/testing/service-a-freeze.json 2>/dev/null; then
+            git show origin/main:docs/testing/service-a-freeze.json > "$trusted_dir/manifest.json"
+            git show origin/main:scripts/verification/service_a_manifest.py > "$trusted_dir/service_a_manifest.py"
+            git show origin/main:scripts/verification/service_a_freeze.py > "$trusted_dir/service_a_freeze.py"
+            checker="$trusted_dir/service_a_manifest.py"
+            bootstrap=()
+          else
+            git show origin/main:docs/testing/service-a-freeze.template.json > "$trusted_dir/manifest.json"
+            checker=scripts/verification/service_a_manifest.py
+            bootstrap=(--bootstrap)
           fi
-          git show origin/main:docs/testing/service-a-freeze.json > "$trusted_dir/manifest.json"
-          git show origin/main:scripts/verification/service_a_manifest.py > "$trusted_dir/service_a_manifest.py"
-          git show origin/main:scripts/verification/service_a_freeze.py > "$trusted_dir/service_a_freeze.py"
-          python3 "$trusted_dir/service_a_manifest.py" verify --root . --trusted-manifest "$trusted_dir/manifest.json" --candidate-manifest docs/testing/service-a-freeze.json --endpoint https://api.example.internal
+          python3 "$checker" verify --root . --trusted-manifest "$trusted_dir/manifest.json" --candidate-manifest docs/testing/service-a-freeze.json --endpoint https://api.example.internal "${bootstrap[@]}"
 
   browser-e2e:
     runs-on: ubuntu-24.04

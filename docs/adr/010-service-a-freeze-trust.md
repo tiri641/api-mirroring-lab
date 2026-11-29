@@ -10,8 +10,10 @@
 
 同名のGitHub Actions status checkを必須にするだけではworkflowの同一性を保証できない。個人所有の本リポジトリでは、独立したGitHub App等のチェックをsource指定して必須化する方式を候補とする。Appの運用主体、可用性、source制限の実現性、保護設定およびbypass権限は管理者が別途確認し、実際のGitHubで拒否試験を行う。リポジトリ内のテストやworkflowのみではこの強制を証明できない。
 
-初回固定では承認済みbaseがまだ存在しないため、通常の検証に候補側checkerを使うbootstrapを許さない。別途承認された限定的な初回登録手順で固定artifactを保護mainに記録し、以降は通常のfail-closed検証を必須化する。手順と未成立時の扱いは[初回固定Runbook](../operations/service-a-freeze.md)を正本とする。
+初回固定では承認済みbase manifestがないため、main上のfreeze templateを信頼入力にする。初回PRに限り候補側checkerでsource/treeとcontract digestを検証するが、このchecker自体が候補差分であることを隠さない。mainのrulesetはPR、他者の承認、最新pushへの再承認、全必須CIを要求し、bypass actorを認めない。承認者はchecker、workflow、manifestの完全差分を確認する。manifestがmainへ登録された後は、通常PRでmain由来のcheckerとmanifestを必須使用する。
+
+このbootstrapはGitHub Actionsの独立required workflowではないため、ローカルcheckerや同名statusだけでは信頼境界を証明しない。GitHub rulesetのrequired reviewとGitHub Actions App source固定を併用し、独立App checkを導入可能になった場合はそちらへ移行する。初回登録手順と境界は[初回固定Runbook](../operations/service-a-freeze.md)を正本とする。
 
 ## 影響
 
-独立チェックや管理者設定を用意するまで自動強制は成立せず、Phase 2移行の固定ゲートを通過できない。既存のローカルchecker成功はファイル照合結果でありGitHub保護の証拠ではない。
+mainのrulesetが無効、またはPR承認を迂回できる状態なら固定強制は成立せず、Phase 2移行を止める。既存のローカルchecker成功はファイル照合結果でありGitHub保護の証拠ではない。

@@ -14,6 +14,13 @@ spec.loader.exec_module(module)
 
 
 class TrustedBaseTests(unittest.TestCase):
+    def test_initial_freeze_uses_main_template_and_candidate_bootstrap_validator(self):
+        workflow = (SCRIPT.parents[2] / '.github/workflows/phase-1.yml').read_text()
+        self.assertIn('git show origin/main:docs/testing/service-a-freeze.template.json', workflow)
+        self.assertIn('bootstrap=(--bootstrap)', workflow)
+        self.assertIn('git show origin/main:docs/testing/service-a-freeze.json', workflow)
+        self.assertIn('git show origin/main:scripts/verification/service_a_manifest.py', workflow)
+
     def test_missing_or_template_base_fails_without_bootstrap(self):
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
