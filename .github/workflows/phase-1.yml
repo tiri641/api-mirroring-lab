@@ -127,4 +127,4 @@ jobs:
             sleep 1
           done
           export DATABASE_URL="postgresql://lab:$POSTGRES_PASSWORD@127.0.0.1:5432/lab"
-          npm run test:integration
+          npm run test:integration:coverage

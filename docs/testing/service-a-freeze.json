@@ -1,0 +1,34 @@
+{
+  "status": "frozen",
+  "serviceRoot": "apps/service-a",
+  "apiContractPaths": [
+    "docs/api/service-b-contract.md",
+    "docs/api/service-b-v1.openapi.yaml"
+  ],
+  "allowedRuntimeConfigPaths": [
+    "SERVICE_B_BASE_URL"
+  ],
+  "allowedServiceBOrigins": [
+    "https://api.example.internal"
+  ],
+  "freezeCommit": "ced2b626f2b210973a3e5fe1022e73a8ae989330",
+  "generatedAt": "2026-11-29T04:51:14.571218+00:00",
+  "files": {
+    "apps/service-a/.dockerignore": "4f16ad4e9386517d6861cd27b0fae4ef9d5a95d06263b870ec812337abbe0f05",
+    "apps/service-a/.prettierignore": "43b01a44c87b252ce17c5f93b8c206260ae02807fc12872be2bb118f0d04a3e4",
+    "apps/service-a/AGENTS.md": "063098f6cb31bb44c6f8fbea25b3876de7ee1e5f7d00a50dbab506f6415eb7f0",
+    "apps/service-a/Dockerfile": "7cef36cd6625dcb3a16b6ce23714edf0f7e6edfd14361b3ea3319b955021fc5a",
+    "apps/service-a/app/actions.ts": "b6db834ee73f6c236394853fe63686382331ced800caeafa2ffeb8bb167462ba",
+    "apps/service-a/app/layout.tsx": "ff029dbefbc5a8d31e1649b7c34131504d773783cba719316f9582fb62dd0a50",
+    "apps/service-a/app/page.tsx": "2095b1c753b30b7bff012723b6de13d812645140164ac0a82511e31efe970a09",
+    "apps/service-a/eslint.config.mjs": "b1b82ac2c705683256b2ad03d7e62839d499b3657a0cd00b074baa164b53d5d8",
+    "apps/service-a/lib/client.ts": "951043fb14ea918b894b61074190fc2f7a04c366f386f4cb10699438a9b5c314",
+    "apps/service-a/next-env.d.ts": "0f70629890b72a0a82e91972cc032c04b658b26c265373cb711cf576bfbf8fcc",
+    "apps/service-a/next.config.ts": "99d2e651277a724eda472100800df46e91930185a0a281c2f28aa56523d6bd52",
+    "apps/service-a/package-lock.json": "ac092d07b1b7f45b83598fb98016e5c7c3fddbc44cef6e692cb2ae24361b74cd",
+    "apps/service-a/package.json": "78e14376f5c58c2458d172191e6e4b0efac1d61a276c2d2c28d683272b315f4d",
+    "apps/service-a/test/client.test.ts": "e5dee81f06af247d4942faacd9bca7103e2a7d2bb46ee01f15d5fb12e172e191",
+    "apps/service-a/tsconfig.json": "68fad48b07d00043755969ee1707583beb64f91dd8d782a75fdaad8544a134da"
+  },
+  "apiContractDigest": "ab0e3125b28303bac75922fdcf4dc964d4f7e2aa1c018e6aad81d99f480a8300"
+}
