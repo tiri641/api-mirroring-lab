@@ -3,6 +3,7 @@ import copy
 import json
 import sys
 from pathlib import Path
+from urllib.parse import parse_qs, urlsplit
 import jsonschema
 import yaml
 
@@ -11,6 +12,15 @@ exchanges = json.load(sys.stdin)
 if '--mutate' in sys.argv:
     spec = copy.deepcopy(spec)
     spec['components']['schemas']['MutationOutcome']['properties']['version']['minimum'] = 999
+if '--mutate-pagination-limit' in sys.argv:
+    spec = copy.deepcopy(spec)
+    spec['paths']['/users']['get']['parameters'][1]['schema']['maximum'] = 99
+if '--mutate-pagination-cursor' in sys.argv:
+    spec = copy.deepcopy(spec)
+    spec['components']['schemas']['UserIdValue']['pattern'] = '^not-a-uuid$'
+if '--mutate-pagination-response' in sys.argv:
+    spec = copy.deepcopy(spec)
+    spec['paths']['/users']['get']['responses']['200']['content']['application/json']['schema']['properties']['items']['maxItems'] = 0
 
 def resolve(value):
     while isinstance(value, dict) and '$ref' in value:
@@ -39,6 +49,18 @@ for item in exchanges:
                 validate(parameter['schema'], value)
         elif parameter['in'] == 'path':
             validate(parameter['schema'], item['path_id'])
+        elif parameter['in'] == 'query':
+            parsed = parse_qs(urlsplit(item['request_url']).query, keep_blank_values=True, strict_parsing=True)
+            value = parsed.get(parameter['name'])
+            if parameter.get('required'):
+                assert value is not None, parameter['name']
+            if value is not None:
+                assert len(value) == 1, parameter['name']
+                scalar = value[0]
+                if parameter['schema'].get('type') == 'integer':
+                    assert scalar.isdecimal(), parameter['name']
+                    scalar = int(scalar)
+                validate(parameter['schema'], scalar)
     if 'request_body' in item:
         validate(operation['requestBody']['content']['application/json']['schema'], item['request_body'])
     response = resolve(operation['responses'][str(item['status'])])

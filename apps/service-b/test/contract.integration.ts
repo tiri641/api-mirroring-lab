@@ -61,7 +61,11 @@ test("real HTTP CRUD conforms to OpenAPI and rejects a schema mutation", async (
     const raw = await res.text();
     exchanges.push({
       method,
-      path: path === "/users" ? path : "/users/{id}",
+      path:
+        new URL(path, "https://contract.example").pathname === "/users"
+          ? "/users"
+          : "/users/{id}",
+      request_url: path,
       path_id: id,
       request_headers,
       ...(body ? { request_body: body } : {}),
@@ -74,6 +78,7 @@ test("real HTTP CRUD conforms to OpenAPI and rejects a schema mutation", async (
     await exchange("POST", "/users", 201, user);
     await exchange("GET", `/users/${id}`, 200);
     await exchange("GET", "/users", 200);
+    await exchange("GET", `/users?limit=100&after=${id}`, 200);
     await exchange("PUT", `/users/${id}`, 200, { ...user, name: "Updated" }, 1);
     await exchange("DELETE", `/users/${id}`, 204, undefined, 2);
     await exchange("GET", `/users/${id}`, 404);
@@ -88,6 +93,12 @@ test("real HTTP CRUD conforms to OpenAPI and rejects a schema mutation", async (
     const mutation = run(["--mutate"]);
     assert.notEqual(mutation.status, 0);
     assert.match(mutation.stderr, /999/);
+    const limitMutation = run(["--mutate-pagination-limit"]);
+    assert.notEqual(limitMutation.status, 0);
+    const cursorMutation = run(["--mutate-pagination-cursor"]);
+    assert.notEqual(cursorMutation.status, 0);
+    const responseMutation = run(["--mutate-pagination-response"]);
+    assert.notEqual(responseMutation.status, 0);
   } finally {
     await new Promise<void>((resolve, reject) =>
       server.close((error) => (error ? reject(error) : resolve())),
