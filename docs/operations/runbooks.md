@@ -41,14 +41,14 @@
 
 ## DLQ/Failure Queue再送
 
-1. `correlationId`, opaque `requestId`, `idempotencyKey`, `resourceKey`, failureTypeを確認する。
+1. 保護された再送workflowを申請し、`correlationId`、opaque `requestId`、`idempotencyKey`、`resourceKey`、failureTypeとUAT照合証跡のIDを承認者へ示す。手順3以降のAWS更新はこのworkflowの専用Roleが実行する。
 2. 原因が除去され、現行schema/masking key epochと互換であることを確認する。
-3. main ESMをDisabledにし、Lambda② ConcurrentExecutions=0、in-flight=0を確認する。状態不明なら再送しない。
+3. DLQ operator Roleで対象main ESMをDisabledにし、GetEventSourceMappingのDisabled確認からLambda②の最大実行時間30秒以上を待つ。対象Groupの処理lease、高並行実行や遅延がないことを台帳とCloudWatch ConcurrentExecutionsで照合する。Main queueのin-flight値は概数として記録する。Lambda② executions=0と対象Groupの実行中処理なしを確かめられない場合は停止する。
 4. `MirrorGroupBlocks`、対象failure record、UAT version/tombstoneを照合する。既に`COMPLETE`なら業務結果と版数を確認し、Lambda④を呼ばない。未完了なら対象が次の期待sequenceであることを確認し、不明またはUATの版数が新しい場合は停止する。既知の後続はmain ESMを止めたまま保持する。
-5. 両分岐共通で、最新AppConfigの`uatForwardingEnabled=true`、ROUTE53 gate=CLOSEDかつ`lastProbeAt` 150秒以内、GLOBAL `piiEmergencyStop=false`/`uatForwardingPaused=false`を確認する。BLOCKEDの同一Groupに対し、`manualReplayRoundsConsumed < 3`を条件にround counterを原子的に+1予約する。operator actor/changeIdとrecoveryIdを同時に記録する。4回目はInvoke・Group解除・failure source削除・main ESM再開をすべて0回で終了し、証跡を保全してエスカレーションする。予約後crashでも枠を戻さない。結果不明は強整合readで同じrecoveryIdを照合する。
+5. 両分岐共通で、最新AppConfigの`uatForwardingEnabled=true`、ROUTE53 gate=CLOSEDかつ`lastProbeAt` 150秒以内、GLOBAL `piiEmergencyStop=false`/`uatForwardingPaused=false`を確認する。BLOCKEDの同一Groupに対し、`manualReplayRoundsConsumed < 3`を条件にround counterを原子的に+1予約する。operator actor/changeIdとrecoveryIdを同時に記録する。4回目はInvoke・Group解除・failure source削除・main ESM再開をすべて0回で終了し、証跡を保全してエスカレーションする。予約後crashでも枠を戻さない。結果不明または中断後は強整合readで同じrecoveryIdを照合する。一致した既存予約は再利用して再加算しない。別recoveryId・権限のない別所有者による上書きは拒否する。
 6. `COMPLETE`は`RESOLVED_NO_REPLAY`へ監査付き条件更新する。未完了だけは有効な予約に紐づけてfailure recordを`READY`へ条件更新し、一意のattemptIdとfailureRecordIdを指定してLambda④ replay aliasを同期Invokeする。Lambda④は予約と各gateを再検証し、同じIdempotency-Keyで1件だけ処理する。masked envelope本文はCLIへ出さない。Lambda④はSQSやESMを操作しない。
 7. 両分岐共通で、処理結果と版数、正しいrecoveryIdに対応する完了・監査記録、運用gateを照合する。同じ予約の所有者だけがGroup解除を条件付き確定する。解除確定と終端記録を照合してからfailure sourceを削除し、他にESM停止理由がないことを再確認して最後にmain ESMを再開する。途中の失敗・結果不明時は後続操作を止め、同じrecoveryIdの記録とSQS/ESMの実状態から処理済みの工程を照合する。再開できない場合は停止を維持し、CloudTrailと台帳に判断理由を残す。
-
+8. 元の担当者が復帰できない場合は、交代承認と旧処理leaseの終了を先に確認する。DLQ operator Roleで同じrecoveryIdと現在の所有者を条件に、所有者だけを新担当へ変更し、旧/新actor・変更ID・UTCを監査記録する。同じrecoveryIdと消費済みcounterを維持し、旧所有者の続行を拒否する。未承認・条件不一致・書込み結果不明は続行せず、強整合readで照合する。
 
 ## ミラー停止・再開
 

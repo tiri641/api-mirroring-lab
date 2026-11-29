@@ -126,3 +126,18 @@ Architect、Security/機密情報、SRE、Cost、Code、QAの6役が候補 `e283
 | Medium・Low / Cost | 月間時間・接続点数が複数箇所でずれ得る。RDS削除時のバックアップ保持方針が不明 | [コストと保持](../cost/estimate.md)に承認済みmanual snapshotと削除時の既定を記載し、月間時間・endpoint数の照合を追加した。 |
 
 修正前に5件の回帰が失敗したことを確認した。COMPLETE分岐の副作用、TC-037のrequest event記載、短い要件参照、月間時間、Markdownタイトルが対象。修正後の静的チェックはAWS動作の証明には使わない。
+
+## 2026-11-29 修正候補 6b0ccf7 の独立再レビュー
+
+開始記録は03:51 UTC。対象は `e2839f1..6b0ccf75eb045d577e4daa020752edaba205af99` と直接依存文書。各役の確認時刻または報告時刻を用いた。集約前 Critical 0 / High 0 / Medium 10 / Low 4。手動再送の上限迂回に関する既報Highは解消。SecurityとSREのESM権限指摘は同一原因。
+
+| 役割 | 確認時刻 UTC | 既報の確認と追加対応 |
+|---|---|---|
+| Architect | 03:55:07 | method ARN、envelope層、上限の単位の既報4件を解消確認。 |
+| SRE | 03:55:38 | 上限、counter初期化、分岐、更新責務の既報4件すべて解消確認。追加で必要になったESM権限と所有者引継ぎを、IAM/Runbook/TC-029に反映。 |
+| Security | 確認開始03:52:02、完了時刻未記録 | freezeの信頼境界を確認。現行差分・到達可能履歴のヒューリスティック走査で機密値の一致なし。ESM権限をSRE指摘と統合。直接更新による再送上限の迂回を防ぐため、承認済みの保護workflowに更新権限を限定。 |
+| Code | 03:58:35 | 固定要件集合・同名検出の改善を確認。全Invariant依存先、番号の重複、予約前副作用、実行対象のTestCase、小文字ID、Markdown括弧と変異前Greenの検査を追加。 |
+| QA | 03:56:02 | p95判定、移行時刻、eventの拒否層を確認。strategyにTC-037境界をそろえ、TC-029の同一recoveryId再開の合否と、TC-004/021の回帰を追加。 |
+| Cost | 03:54:09 | 現行費用の整合とsnapshot保持方針を確認。endpoint数量のNetwork/ADR/見積間照合と、数量×単価×時間の検算を追加。 |
+
+レビューは設計、文書間整合、静的回帰を対象とする。実AWSの権限・切替・性能・費用、保護workflow実装は後続Phaseの証跡で判定する。

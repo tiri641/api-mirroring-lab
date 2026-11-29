@@ -7,6 +7,7 @@ import ast
 import json
 import re
 import sys
+from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
@@ -14,13 +15,15 @@ from urllib.parse import unquote, urlsplit
 ROOT = Path(__file__).resolve().parents[2]
 TC_ID_RE = re.compile(r"TC-\d{3}")
 TC_REFERENCE_RE = re.compile(r"(?<![A-Za-z0-9-])TC-\d{3}(?![A-Za-z0-9-])")
-TC_REFERENCE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])TC-[A-Za-z0-9-]+")
+TC_REFERENCE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])TC-[A-Za-z0-9-]+", re.IGNORECASE)
 TC_PREFIX_RE = re.compile(r"^TC-")
 REQ_ID_RE = re.compile(r"(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-\d{3}")
 REQ_REFERENCE_RE = re.compile(r"(?<![A-Za-z0-9-])(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-\d{3}(?![A-Za-z0-9-])")
-REQ_REFERENCE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-[A-Za-z0-9-]+")
+REQ_REFERENCE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-[A-Za-z0-9-]+", re.IGNORECASE)
 REQ_PREFIX_RE = re.compile(r"^(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-")
-MD_LINK_RE = re.compile(r'''\[[^\]]*\]\([ \t]*(<[^>]+>|[^\s)]+)(?:[ \t]+(?:"[^"]*"|'[^']*'))?[ \t]*\)''')
+MD_LINK_RE = re.compile(
+    r'''\[[^\]]*\]\([ \t]*(<[^>]+>|(?:[^\s()]|\([^()\s]*\))+)(?:[ \t]+(?:"[^"]*"|'[^']*'|\([^()]*\)))?[ \t]*\)'''
+)
 MD_REFERENCE_DEF_RE = re.compile(r"(?m)^ {0,3}\[([^\]]+)\]:[ \t]*(<[^>]+>|\S+)")
 ERRORS: list[str] = []
 
@@ -240,6 +243,12 @@ def check_invariant_registry() -> None:
     test_symbols = set()
     for item in (ROOT / "scripts/verification").glob("test_*.py"):
         for cls in (node for node in ast.parse(item.read_text(encoding="utf-8")).body if isinstance(node, ast.ClassDef)):
+            if not any(
+                isinstance(base, ast.Attribute) and isinstance(base.value, ast.Name)
+                and base.value.id == "unittest" and base.attr == "TestCase"
+                for base in cls.bases
+            ):
+                continue
             test_symbols.add(cls.name)
             seen = set()
             for method in (node for node in cls.body if isinstance(node, ast.FunctionDef) and node.name.startswith("test_")):
@@ -248,15 +257,69 @@ def check_invariant_registry() -> None:
                 seen.add(method.name)
             test_symbols.update(seen)
     required_dependencies = {
-        "INV-MANUAL-REPLAY": {"../design/iam-security.md", "../design/masking-idempotency.md", "../operations/runbooks.md",
-                              "../testing/acceptance-tests.md", "../testing/test-case-records.md", "../testing/test-strategy.md"},
-        "INV-API-PAYLOAD": {"../design/iam-security.md", "../design/network-dns-tls.md", "../operations/migration.md"},
-        "INV-SERVICE-A-FREEZE": {"../../scripts/verification/service_a_freeze.py", "../operations/migration.md"},
+        "INV-API-PAYLOAD": (
+            "../requirements/requirements.md",
+            "../architecture/basic-design.md",
+            "../testing/test-strategy.md",
+            "../design/iam-security.md",
+            "../design/network-dns-tls.md",
+            "../operations/migration.md",
+        ),
+        "INV-RETRY-BUDGET": (
+            "../design/sqs-message.md",
+            "../design/database.md",
+            "../requirements/requirements.md",
+            "../testing/test-case-records.md",
+        ),
+        "INV-MANUAL-REPLAY": (
+            "../design/iam-security.md",
+            "../operations/runbooks.md",
+            "../design/masking-idempotency.md",
+            "../testing/acceptance-tests.md",
+            "../testing/test-case-records.md",
+            "../testing/test-strategy.md",
+        ),
+        "INV-SQS-PAYLOAD": (
+            "../design/api-proxy.md",
+            "../requirements/requirements.md",
+            "../design/retry-observability.md",
+        ),
+        "INV-SERVICE-A-FREEZE": (
+            "../../scripts/verification/service_a_freeze.py",
+            "../operations/migration.md",
+            "../testing/test-case-records.md",
+        ),
+        "INV-PERF-ATTRIBUTION": (
+            "../testing/acceptance-tests.md",
+            "../testing/test-strategy.md",
+            "../requirements/requirements.md",
+            "../design/retry-observability.md",
+        ),
+        "INV-MIGRATION-EVIDENCE": (
+            "../testing/test-case-records.md",
+            "../testing/acceptance-tests.md",
+            "../testing/test-strategy.md",
+        ),
+        "INV-ENCRYPTION-COST": (
+            "../cost/estimate.md",
+            "../adr/008-lab-cost-profile.md",
+            "../design/network-dns-tls.md",
+        ),
+        "INV-TRACEABILITY": (
+            "../requirements/requirements.md",
+            "../testing/acceptance-tests.md",
+            "../testing/test-case-records.md",
+            "../plan/phase-0.md",
+        ),
+        "INV-REVIEW-SNAPSHOT": (
+            "./pr-1-review.md",
+            "../../scripts/verification/phase0-consistency.py",
+        ),
     }
     checker_source = Path(__file__).read_text(encoding="utf-8")
     for invariant_id, cells in registry.items():
         dependencies = set(MD_LINK_RE.findall(cells[2]))
-        if not dependencies or not required_dependencies.get(invariant_id, set()) <= dependencies:
+        if not dependencies or not set(required_dependencies.get(invariant_id, ())) <= dependencies:
             fail(f"{invariant_id} is missing dependency links")
         if not cells[1].strip() or not cells[2].strip() or not cells[3].strip() or not cells[4].strip():
             fail(f"{invariant_id} must declare source, dependencies, TC, and regression guard")
@@ -414,19 +477,32 @@ def check_cross_document_invariants() -> None:
         ("ESM Disabled", "executions=0", "in-flight=0", "version一致", "manualReplayAttemptsConsumed", "manualReplayRoundsConsumed", "4回目"),
     )
     replay_section = runbooks.split("## DLQ/Failure Queue再送", 1)[-1].split("\n## ", 1)[0]
-    steps = dict(re.findall(r"^(\d+)\. (.+)$", replay_section, re.MULTILINE))
-    for step in ("4", "6"):
+    step_pairs = re.findall(r"^(\d+)\. (.+)$", replay_section, re.MULTILINE)
+    if [number for number, _ in step_pairs] != [str(number) for number in range(1, 9)]:
+        fail("manual replay runbook steps must be unique and ordered 1 through 8")
+    steps = dict(step_pairs)
+    for step in ("1", "2", "3", "4", "5", "6", "8"):
+        content = steps.get(step, "").replace(
+            "Invoke・Group解除・failure source削除・main ESM再開をすべて0回", ""
+        )
         for effect in ("Groupを解除", "Group解除", "failure sourceを削除", "failure source削除", "main ESMを再開", "main ESM再開"):
-            if effect in steps.get(step, ""):
+            if effect in content:
                 fail(f"manual replay branch {step} has premature side effects: {effect}")
     require_text("manual replay runbook Group round reservation", steps.get("5", ""), (
         "両分岐共通", "manualReplayRoundsConsumed < 3", "round counterを原子的に+1予約",
         "operator actor", "recoveryId", "予約後crashでも枠を戻さない", "すべて0回"))
+    require_text("manual replay reservation reuse", steps.get("5", ""), (
+        "既存予約は再利用して再加算しない", "別recoveryId", "上書きは拒否"))
     require_text("manual replay Invoke gate", steps.get("6", ""), ("有効な予約", "RESOLVED_NO_REPLAY"))
     require_text("manual replay shared finalization", steps.get("7", ""), (
         "両分岐共通", "同じ予約の所有者だけ", "解除確定と終端記録を照合してから", "最後にmain ESMを再開"))
     require_text("manual replay persistent control row", (ROOT / "docs/design/masking-idempotency.md").read_text(encoding="utf-8"), (
         "manualReplayRoundsConsumed", "新規作成時は数値0", "既存行の欠落は未検証として停止", "recoveryId"))
+    require_text("manual replay operator handover", steps.get("8", ""), (
+        "交代承認", "旧処理leaseの終了", "recoveryIdと現在の所有者を条件", "消費済みcounterを維持", "旧所有者の続行を拒否"))
+    require_text("manual replay protected workflow", iam, (
+        "保護された再送workflowの実行Roleとしてのみ発行", "Environmentのデプロイブランチをmainに制限",
+        "人間のoperatorに付与しない", "任意DynamoDB式を受け取らず", "ConditionExpressionの使用を強制できない"))
     dlq_operator_rows = [line for line in iam.splitlines() if line.startswith("| DLQ operator |")]
     if len(dlq_operator_rows) != 1:
         fail("IAM design must contain exactly one DLQ operator role row")
@@ -434,7 +510,9 @@ def check_cross_document_invariants() -> None:
         require_text(
             "manual replay operator IAM Group round reservation",
             dlq_operator_rows[0],
-            ("manualReplayRoundsConsumed < 3", "Group release前", "atomic counter increment", "actor/changeId"),
+            ("manualReplayRoundsConsumed < 3", "Group release前", "atomic counter increment", "actor/changeId",
+             "Main ESM ARN限定", "lambda:GetEventSourceMapping", "lambda:UpdateEventSourceMapping",
+             "Main queue ARN限定", "sqs:GetQueueAttributes", "cloudwatch:GetMetricStatistics"),
         )
 
     for edge in (
@@ -476,13 +554,13 @@ def check_cross_document_invariants() -> None:
 
     for label, cells in (("acceptance", acceptance_004), ("record", record_004)):
         require_text(f"TC-004 performance {label}", " ".join(cells), ("p50", "p95", "p99", "同期Prod HTTP", "SQS enqueue待ち時間", "300ms", "本文読取完了", "成功応答のp95", "direct baseline p95を引き", "percentileは足さず"))
-    require_text("PF-001 strategy measurement", strategy, ("prodHttpDurationMs", "sqsEnqueueDurationMs", "runId", "Logs Insights", "Correlation IDをmetric dimensionにしない"))
+    require_text("PF-001 strategy measurement", strategy, ("成功応答のp95", "direct baseline p95を引き", "percentileは足さず", "prodHttpDurationMs", "sqsEnqueueDurationMs", "runId", "Logs Insights", "Correlation IDをmetric dimensionにしない"))
     require_text("PF-001 observability fields", retry, ("prodHttpDurationMs", "sqsEnqueueDurationMs", "monotonic clock", "Correlation ID", "p50/p95/p99"))
     require_text("manual replay test strategy", strategy, ("manualReplayAttemptsConsumed", "manualReplayRoundsConsumed", "異なるfailure record", "予約後crash", "ESM Disabled", "in-flight=0", "UAT HTTP 0回"))
     tc017 = table_row(acceptance_rows, "TC-017")
     require_text("TC-017 alarm acceptance", " ".join(tc017), ("0/1 breach", "2/3", "3/3"))
     require_text("TC-021 migration record", " ".join(record_021), ("1秒間隔", "最大連続gap", "失敗数", "auth成功結果", "mirror停止/再開時刻", "停止継続時間"))
-    require_text("TC-021 migration test strategy", strategy, ("freeze artifact digest", "1秒間隔", "keep-alive", "認証結果", "mirror停止/再開時刻"))
+    require_text("TC-021 migration test strategy", strategy, ("freeze artifact digest", "1秒間隔", "keep-alive", "認証結果", "mirror停止/再開時刻", "INSYNC", "RFC 3339", "最初の切替先での認証付き成功"))
     for label, cells in (("acceptance", table_row(acceptance_rows, "TC-021")), ("record", record_021)):
         require_text(f"TC-021 {label} timestamps", " ".join(cells), ("INSYNC", "RFC 3339", "最初の切替先での認証付き成功", "最大連続失敗probe数"))
     require_text("migration cutover PoC gate", migration, ("TC-037 PoC合格記録", "失敗・未実施・結果不明ならDNSを変更しない"))
@@ -493,6 +571,15 @@ def check_cross_document_invariants() -> None:
             "Lambda①に到達した場合にProd前413", "method ARN 1600/1601 bytes", "超過時414"))
         require_text(f"TC-037 {label} response size boundary", " ".join(cells), ("Prod response body 2 MiB/2 MiB+1", "response envelope 5 MiB/5 MiB+1", "bodyなしsanitized 502"))
 
+    strategy_boundaries = "\n".join(line for line in strategy.splitlines() if line.startswith("- TC-037"))
+    require_text("TC-037 strategy boundaries", strategy_boundaries, (
+        "2 MiB/2 MiB+1", "path+query 7000/7001 characters", "combined header values 7500/7501 UTF-8 bytes",
+        "absolute URL 8192/8193 characters", "combined header values 8000/8001 bytes", "method ARN 1600/1601 bytes",
+        "超過時414", "serialized Lambda request/response envelope 5 MiB/5 MiB+1", "Lambda①/Prod 0回",
+        "起動済みLambda①で413、Prod 0回", "超過時bodyなしsanitized 502"))
+    for label, source in (("acceptance", " ".join(acceptance_029)), ("record", " ".join(record_029)), ("strategy", strategy)):
+        require_text(f"TC-029 {label} recovery continuation", source, (
+            "承認付き所有者交代", "同じrecoveryIdの続行では再加算しない", "完了済み副作用の再実行を拒否"))
     require_text("encryption design", iam, ("CloudWatch LogsはCloudWatch Logsの標準サービス管理暗号化", "`SSE-SQS`", "Customer managed KMS keyおよびSQS `SSE-KMS`は採用しない"))
     require_text("cost encryption assumption", cost, ("SSE-SQS", "Customer managed KMS key", "SSE-KMS"))
     if "AWS管理SQSキー" in iam:
@@ -572,14 +659,29 @@ def check_cost_inputs() -> None:
     if len(month_hours) != 4 or any(next(filter(None, match)) != "720" for match in month_hours):
         fail("cost hours differ from the 720-hour planning month")
     profile = re.search(r"Common (\d+)、Prod (\d+)、UAT (\d+)、計(\d+) endpoint-AZ", estimate)
-    pricing = re.search(r"\| Interface Endpoint \| (\d+) endpoint-AZ × ", estimate)
+    pricing = re.search(
+        r"^\| Interface Endpoint \| (\d+) endpoint-AZ × \$([0-9]+(?:\.[0-9]+)?)/h \| \$([0-9]+(?:\.[0-9]+)?) \|$",
+        estimate,
+        re.MULTILINE,
+    )
     adr = (ROOT / "docs/adr/008-lab-cost-profile.md").read_text(encoding="utf-8")
     if profile is None or pricing is None:
         fail("cost endpoint quantities are missing")
         return
     common, prod, uat, total = map(int, profile.groups())
-    if common + prod + uat != total or int(pricing.group(1)) != total or f"Common {common}、Prod {prod}、UAT {uat}の計{total} endpoint-AZ" not in adr:
-        fail("cost endpoint quantities differ between the profile, table, and ADR")
+    quantity, hourly_rate, monthly_subtotal = pricing.groups()
+    network = (ROOT / "docs/design/network-dns-tls.md").read_text(encoding="utf-8")
+    counts = f"Common {common}、Prod {prod}、UAT {uat}"
+    if (
+        common + prod + uat != total
+        or int(quantity) != total
+        or f"{counts}の計{total} endpoint-AZ" not in adr
+        or f"{counts}、計{total} endpoint-AZ" not in network
+    ):
+        fail("cost endpoint quantities differ between the profile, pricing table, network, and ADR")
+    expected = (total * Decimal(hourly_rate) * 720).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP)
+    if expected != Decimal(monthly_subtotal):
+        fail(f"cost endpoint subtotal differs from quantity × rate × hours; expected ${expected}")
 
 
 def check_secret_scan_workflow() -> None:

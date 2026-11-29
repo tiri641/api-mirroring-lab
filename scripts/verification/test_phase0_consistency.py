@@ -30,10 +30,10 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
         )
         self.old_root = CHECKER.ROOT
         CHECKER.ROOT = self.root
-
-    def tearDown(self) -> None:
-        CHECKER.ROOT = self.old_root
-        self.temp.cleanup()
+        self.addCleanup(setattr, CHECKER, "ROOT", self.old_root)
+        self.addCleanup(self.temp.cleanup)
+        baseline_code, baseline_output = self.run_checker()
+        self.assertEqual(baseline_code, 0, f"mutation test requires a green baseline:\n{baseline_output}")
 
     def mutate_once(self, relative_path: str, old: str, new: str) -> None:
         path = self.root / relative_path
@@ -53,8 +53,6 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
         return result, output.getvalue()
 
     def assert_mutation_rejected(self, relative_path: str, old: str, new: str, message: str) -> None:
-        baseline_code, baseline_output = self.run_checker()
-        self.assertEqual(baseline_code, 0, f"mutation test requires a green baseline:\n{baseline_output}")
         self.mutate_once(relative_path, old, new)
         code, output = self.run_checker()
         self.assertNotEqual(code, 0, output)
@@ -284,6 +282,124 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
             "cost hours differ",
         )
 
+    def test_endpoint_cost_quantity_and_unit_rate_match_total(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/cost/estimate.md",
+            "16 endpoint-AZ × $0.014/h",
+            "16 endpoint-AZ × $0.015/h",
+            "cost endpoint subtotal differs",
+        )
+
+    def test_endpoint_count_matches_network_profile(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/design/network-dns-tls.md",
+            "Common 8、Prod 4、UAT 4、計16 endpoint-AZ",
+            "Common 9、Prod 4、UAT 4、計17 endpoint-AZ",
+            "cost endpoint quantities differ",
+        )
+
+    def test_tc037_strategy_keeps_method_arn_boundary(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/test-strategy.md",
+            "method ARN 1600/1601 bytes",
+            "method ARN境界",
+            "TC-037 strategy boundaries is missing required contract",
+        )
+
+    def test_replay_resume_does_not_reserve_a_second_round(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/operations/runbooks.md",
+            "既存予約は再利用して再加算しない",
+            "予約を再加算する",
+            "manual replay reservation reuse is missing required contract",
+        )
+
+    def test_replay_handover_fences_stale_owner(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/operations/runbooks.md",
+            "旧所有者の続行を拒否",
+            "旧所有者の続行を許可",
+            "manual replay operator handover is missing required contract",
+        )
+
+    def test_replay_operator_requires_event_source_mapping_permission(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/design/iam-security.md",
+            "`lambda:GetEventSourceMapping`/`lambda:UpdateEventSourceMapping`、Main queue ARN限定",
+            "`lambda:GetEventSourceMapping`、Main queue ARN限定",
+            "manual replay operator IAM Group round reservation is missing required contract: lambda:UpdateEventSourceMapping",
+        )
+
+    def test_perf_strategy_protects_client_p95_formula(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/test-strategy.md",
+            "direct baseline p95を引き",
+            "direct baselineを記録し",
+            "PF-001 strategy measurement is missing required contract",
+        )
+
+    def test_migration_strategy_protects_dns_timestamp(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/test-strategy.md",
+            "INSYNC",
+            "状態を確認",
+            "TC-021 migration test strategy is missing required contract",
+        )
+
+    def test_retry_registry_requires_database_dependency(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/reviews/phase-0-consistency-matrix.md",
+            "[DB](../design/database.md)、[requirements]",
+            "[requirements]",
+            "INV-RETRY-BUDGET is missing dependency links",
+        )
+
+    def test_replay_rejects_duplicate_step_number(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/operations/runbooks.md",
+            "4. `MirrorGroupBlocks`",
+            "4. Groupを解除する。\n4. `MirrorGroupBlocks`",
+            "manual replay runbook steps must be unique",
+        )
+
+    def test_replay_reservation_cannot_release_the_group(self) -> None:
+        self.mutate_in_line("docs/operations/runbooks.md", "5. 両分岐共通で", "を確認する。", "を確認する。Groupを解除する。")
+        code, output = self.run_checker()
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("manual replay branch 5 has premature side effects", output)
+
+    def test_registry_requires_discoverable_test_class(self) -> None:
+        self.assert_mutation_rejected(
+            "scripts/verification/test_service_a_freeze.py",
+            "class ServiceAEndpointAllowlistTests(unittest.TestCase):",
+            "class ServiceAEndpointAllowlistTests:",
+            "INV-SERVICE-A-FREEZE regression test is missing: ServiceAEndpointAllowlistTests",
+        )
+
+    def test_lowercase_requirement_reference_is_rejected(self) -> None:
+        self.mutate_in_line("docs/testing/acceptance-tests.md", "| TC-004 |", "PF-001", "PF-001/pf-001")
+        code, output = self.run_checker()
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("malformed requirement reference pf-001", output)
+
+    def test_markdown_parentheses_in_target_and_title(self) -> None:
+        (self.root / "docs/example(v1).md").write_text("# Fixture\n", encoding="utf-8")
+        self.append_text("README.md", "\n[fixture](docs/example(v1).md (caption))\n")
+        code, output = self.run_checker()
+        self.assertEqual(code, 0, output)
+        self.append_text("README.md", "\n[missing](docs/no-such-file(v2).md (caption))\n")
+        code, output = self.run_checker()
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("broken local Markdown path: README.md -> docs/no-such-file(v2).md", output)
+
+    def test_replay_role_requires_a_protected_workflow(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/design/iam-security.md",
+            "人間のoperatorに付与しない",
+            "人間のoperatorに付与する",
+            "manual replay protected workflow is missing required contract",
+        )
+
     def test_markdown_inline_title_keeps_target(self) -> None:
         self.append_text("README.md", '\n[仕様](docs/testing/acceptance-tests.md "受入仕様")\n')
         code, output = self.run_checker()
@@ -309,8 +425,6 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
         )
 
     def test_payload_guard_steady_state_iam_has_no_eni_permissions(self) -> None:
-        baseline_code, baseline_output = self.run_checker()
-        self.assertEqual(baseline_code, 0, f"mutation test requires a green baseline:\n{baseline_output}")
         self.mutate_in_line(
             "docs/design/iam-security.md",
             "| Lambda⑥ Payload Guard |",
