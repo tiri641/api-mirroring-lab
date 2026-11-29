@@ -6,10 +6,11 @@
 
 ## 現在の作業
 
-- 直近の6役レビューで指摘されたSQS MaximumConcurrency、DLQ visibility timeout、probeとguardの競合、Prod/UAT OpenAPI境界、phone token長、OIDC、Bearer rotation、コスト表記、トレーサビリティ、受入条件を一括修正する。
-- AWS公式仕様を根拠に設定値を確定し、正本から受入台帳・設計書・Runbook・整合性表へ一方向に照合する。
-- 静的整合性確認の後、固定したcommitの完全な差分を独立レビューへ渡す。レビュー対象SHA、担当範囲、指摘、処置、再レビューSHAを記録する。
-- Critical/Highがなく、残すMediumに根拠と対応方針があること、実施していない試験が未実施と記録されていることを確認後、既存PR #1へ反映する。
+- 6役の同一SHAレビューで検出したHigh/Mediumを、設計・IAM・Runbook・受入条件・コスト・CI secret scanへ横断反映中。Phase 0作業ブランチのHEADはレビュー済みsnapshot `0ade584`で、現在の差分は未commit。
+- AWS公式仕様を根拠に値を確定し、設計の正本から受入台帳・個別記録・Runbook・トレーサビリティ・整合性表へ横断照合する。今回の追補でTC-037を追加する。
+- `python3 scripts/verification/phase0-consistency.py`でTC/要件集合、未実施状態、ローカル文書リンク/コードフェンス、secret-scan CI前提を機械確認する。
+- 静的整合性確認後、新しい固定commitの完全な差分を独立6役へ再レビュー依頼する。レビュー対象SHA、担当範囲、指摘、処置、再レビューSHAを記録し、前回指摘だけでなくdiff全体を再点検する。
+- Critical/Highがなく、残すMediumに明示的な処置/残存リスクがあること、実施していない試験が未実施と記録されていることを確認後、既存PR #1を更新し、依頼済みのPR mergeまで確認する。
 - Phase 1実装、AWSリソース作成、AWS上の負荷/障害試験は行わない。
 
 ## 完了条件
@@ -34,7 +35,7 @@
 | 6 | AWS実験承認、RTO計測計画 | Lambda③ health probe、Lambda⑤ DLQ guard、Scheduler、CloudWatch metric health check、failover/failback実測 |
 | 7 | production Environment approval | OIDC、ECR、CDK deploy、ECS/Lambda rollback、TC-031同一image digest昇格の検証 |
 | 8 | AWS負荷/障害試験承認 | E2E、performance、resilience、security/SRE/cost review |
-| 9 | TC-001〜035の全結果 | 報告、残課題、削除、docs final。未実施は完了扱いにしない |
+| 9 | TC-001〜TC-037の全結果 | 報告、残課題、削除、docs final。未実施は完了扱いにしない |
 
 ## 未解決の承認事項
 

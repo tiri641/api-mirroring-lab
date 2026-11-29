@@ -16,10 +16,10 @@ Phase 0時点の各要件を個別の受入テストへ対応付ける。グル�
 | FR-010 | [ネットワーク/DNS/TLS](../design/network-dns-tls.md)、[Runbook](../operations/runbooks.md) | TC-002, TC-026, TC-035 |
 | FR-011 | [リトライ・監視](../design/retry-observability.md)、[IAM](../design/iam-security.md) | TC-006, TC-011, TC-017, TC-034 |
 | FR-012 | [IAM・セキュリティ](../design/iam-security.md)、[テスト戦略](../testing/test-strategy.md) | TC-028 |
-| FR-013 | [APIプロキシ](../design/api-proxy.md)、[SQSメッセージ](../design/sqs-message.md) | TC-030 |
+| FR-013 | [APIプロキシ](../design/api-proxy.md)、[SQSメッセージ](../design/sqs-message.md) | TC-030, TC-037 |
 | AV-001 | [ネットワーク/DNS/TLS](../design/network-dns-tls.md)、[リトライ・監視](../design/retry-observability.md) | TC-002, TC-026, TC-034, TC-035 |
 | AV-002 | [リトライ・監視](../design/retry-observability.md)、[マスキング・冪等性](../design/masking-idempotency.md) | TC-006, TC-026 |
-| AV-003 | [基本設計](../architecture/basic-design.md)、[APIプロキシ](../design/api-proxy.md) | TC-003, TC-014, TC-033 |
+| AV-003 | [基本設計](../architecture/basic-design.md)、[APIプロキシ](../design/api-proxy.md) | TC-003, TC-014, TC-033, TC-037 |
 | AV-004 | [マスキング・冪等性](../design/masking-idempotency.md)、[DB設計](../design/database.md) | TC-008 |
 | AV-005 | [リトライ・監視](../design/retry-observability.md)、[SQSメッセージ](../design/sqs-message.md) | TC-009, TC-010 |
 | PF-001 | [基本設計](../architecture/basic-design.md)、[テスト戦略](../testing/test-strategy.md) | TC-004 |
@@ -40,7 +40,8 @@ Phase 0時点の各要件を個別の受入テストへ対応付ける。グル�
 
 ## トレーサビリティ検査条件
 
-- すべての要件IDとTC-001〜TC-036が表に存在し、存在しないIDがないこと。
+- Phase 0静的確認では `python3 scripts/verification/phase0-consistency.py` を実行し、受入台帳・個別記録・要件トレーサビリティ間のTC/要件集合、未実施状態、Markdownローカルリンク/コードフェンスを検査する。
+- すべての要件IDとTC-001〜TC-037が表に存在し、存在しないIDがないこと。
 - 各TCについて、本表、受入テスト台帳、個別記録の要件集合が完全一致すること。
 - 各要件が少なくとも1件のTCに対応し、対応表にだけ記載された未定義のTCがないこと。
 - 対応するテストの実施状態は、実際の実行証跡が得られるまで「未実施」とする。

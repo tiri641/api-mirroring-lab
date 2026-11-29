@@ -12,7 +12,7 @@
 | FR-002 | サービスBは本番/UATで同一コードベース・同一不変イメージを使う | 1/7 | 同一image digestを両環境へ昇格し、環境設定・認証情報は分離 |
 | FR-003 | Private REST API Gatewayで汎用プロキシを提供する | 3 | HTTP method/path/query/許可ヘッダー/bodyを契約どおり転送 |
 | FR-004 | Lambda①は本番APIへ同期転送する | 3 | 本番レスポンスをサービスAへ返し、UAT応答を混入しない |
-| FR-005 | AppConfigでroute単位のミラーリングを制御する | 5 | 未登録/無効/取得・署名・schema・期限検証失敗はUAT転送なし。last-known-goodは実行に使わない |
+| FR-005 | AppConfigでroute単位のミラーリングを制御する | 5 | 未登録/無効/取得・schema・version・期限検証失敗はUAT転送なし。AppConfig Data PlaneはIAM/TLSで認証し、last-known-goodは実行に使わない |
 | FR-006 | SQS FIFOでUAT転送を非同期化する | 4 | 同一MessageGroup内の順序、異なるGroupの並列性、マスキング済みpayloadの512KiB制限を確認 |
 | FR-007 | Lambda②はUATへ転送し、失敗を分類する | 4 | 408/425/429/500/502/503/504/ネットワークtimeoutは同じIdempotency-Key/bodyで最大4回試行する。処理後の応答喪失も同じkeyで再試行し、枯渇後は隔離して手動照会する。501/505を含むその他の4xx/5xxは再試行せず隔離 |
 | FR-008 | DLQ/failure queueから手動再送できる | 4/5 | 再送権限・監査・冪等性を確認 |
@@ -20,14 +20,14 @@
 | FR-010 | Route 53 Private Hosted ZoneでFailoverする | 6 | 同一DNS名のPrimary/Secondaryを切替え、RTOを実測 |
 | FR-011 | 構造化ログ・CloudWatch/SNS/Dashboardを提供する | 5 | Correlation IDで処理経路を追跡 |
 | FR-012 | Fault Injectionをハンズオン専用にする | 8 | 本番とは別の検証AWSアカウントのみで実行し、本番ARNへの操作はSCP/IAMで拒否。非認証・期限切れ起動不可 |
-| FR-013 | ミラー対象payloadのサイズを制限する | 3/4 | マスキング後のUTF-8 JSON本文とMessageAttributes合計が512KiB以下だけをSQSへ登録する。超過時はSQSへ送らず、Prod応答をそのまま返してサイズ超過をサニタイズ済み記録へ残す |
+| FR-013 | プロキシとミラー対象payloadのサイズを制限する | 3/4 | request body/eventは各4/5MiB以下で超過時はProd転送前に413。Prod response body/envelopeも各4/5MiB以下とし、契約違反は本文を含めず502で返してalarmする。SQS本文と全MessageAttributesの合計は512KiB以下。mirror上限超過はSQSへ送らずProd responseを維持する |
 
 ## 3. 非機能要件
 
 | ID | 要件 | 設計上の扱い |
 |---|---|---|
-| AV-001 | 中継障害RTO目標1分、最大5分 | single-compute-AZ labではCloudWatch metric health checkをRoute 53 Failover recordに結び、Lambda③のTLS検証付きPrimary/Secondary probeでRelay integration failureを自動切替する。Primaryへの自動failbackは連続5分成功probe後だけ許可する。このhold-downはfailbackに適用しfailover RTOに含めない。Primary障害を検知したLambda③は`failoverGapGate=OPEN`を保持し、Lambda①はProd応答を続けつつSQS登録を抑止、Lambda②はUAT I/Oを停止してMain ESMを無効化する。Lambda①/②はroute-control stateの`lastProbeAt`が150秒より古い場合もhealth-checker停止/不明としてmirrorをfail-closedにする。DNS failback後もgateは自動解除せず、最後の成功probe以降のProd変更とUAT状態を運用者が照合するまでmirror再開を禁止する。health-checker/Common VPC/VPCE障害時は自動切替を保証しない。failover RTOは1分Scheduler/metric反映/DNS cacheを含めて実測し、1分達成は保証しない |
-| AV-002 | 欠損原因をCorrelation ID単位で識別 | 全イベントの永続監査台帳やTransactional Outboxは作らない。`prodAccepted`/`sqsSent`/UATDB/DLQ/`ingressPath`イベントをCorrelation IDで突合し、順序・冪等性に必要な最小制御状態だけを保持する。`MirrorGroupBlocks`の高水位はresource存在中保持し、resource削除とqueue/failure解決後14日で削除、terminal sequence recordは14日、idempotency recordは60日以上保持する。保持stateにraw PIIを入れない。Outbox対象外のためmirror RPOはbest effort。route-control gate OPEN中またはhealth-checker state stale時のすべてのProd mutationについて、ingressPath/Correlation ID/sequence/SQS/UATを照合する。未転送変更がある、または転送有無が不明ならUAT mirror停止を維持し、自動欠番skip/replayをしない |
+| AV-001 | 中継障害RTO目標1分、最大5分 | single-compute-AZ labではCloudWatch metric health checkをRoute 53 Failover recordに結び、Lambda③のTLS検証付きPrimary/Secondary probeでRelay integration failureを自動切替する。Lambda③はroute-control OPEN、Global UAT pause、またはMain ESM Disabledのいずれかを確認してからUnhealthy signalを発行する。状態制御が失敗してもProd優先でfailoverを継続し、Critical FailoverControlUncertainを通知する複合障害境界を明記する。RTO終点はSecondary経由の最初の認証付き非破壊HTTP 200とし、連続3回200は別の安定確認値とする。Primaryへの自動failbackは連続5分成功probe後だけ許可する。DNS failback後もgate/latchは自動解除しない。照合証跡が揃うまでmirror再開を禁止する。health-checker/Common VPC/VPCE障害時は自動切替を保証しない。RTOは実測し、1分達成は保証しない |
+| AV-002 | 欠損原因をCorrelation ID単位で識別 | Service B ProdはIdempotency-Key、Correlation ID、ingressPath、結果versionを業務更新と同一DB transactionで記録し、これをfailover期間のmutation完全性照合元とする。payloadやPIIを含まない。照合対象は最後のfresh probe以降の全mutationとし、Prod台帳をSQS sequence/sendおよびUAT outcomeへCorrelation ID単位で突合する。CloudWatch logsは補助証跡で完全性の正本にしない。Prod台帳はgate OPEN中は削除せず、close後90日保持する。これはTransactional Outboxや自動再送ではない。証跡欠落、未転送または結果不明があればUAT mirror停止を継続する |
 | AV-003 | UAT障害を本番へ波及させない | SQS、Lambda②Reserved/MaximumConcurrency、短い同期待ち時間 |
 | AV-004 | UAT重複を業務効果1回にする | 変更系ミラー対象はIdempotency-Key必須。UAT DBのUNIQUE制約と同一トランザクション。FIFOだけに依存しない |
 | AV-005 | transientのみ最大3 retry | 408/425/429/500/502/503/504/timeoutをtransientとし、同じIdempotency-Key/bodyによるLambda②内HTTP試行を初回含む最大4回、overall deadline 27秒。HTTP結果不明もこの上限内で再試行し、枯渇後は隔離して手動照会する。Main queueのunexpected handler errorは`maxReceiveCount=5`（初回を含む5配信後DLQ）で保護する。SQS receive countとHTTP試行回数を分離記録 |

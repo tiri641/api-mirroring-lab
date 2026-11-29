@@ -71,6 +71,8 @@ CREATE TABLE idempotency_keys (
   outcome_status integer,
   outcome_version bigint,
   outcome_digest text,
+  correlation_id uuid NOT NULL,
+  ingress_path text NOT NULL CHECK (ingress_path IN ('relay', 'direct')),
   created_at timestamptz NOT NULL DEFAULT now(),
   completed_at timestamptz
 );
@@ -87,6 +89,10 @@ CREATE TABLE users (
 ```
 
 同一トランザクションでIdempotency Keyをinsertし、初回だけ業務処理を行う。Prod/UATの各Service Bは受信表現のcanonical request hashを環境別HMAC keyで計算する。入力は大文字HTTP method、正規化route template、canonical path resource ID、許可queryのkey/valueをkey順に並べた列、`Content-Type`、`If-Match`（存在時）、RFC 8785 JSON Canonicalization Schemeで正規化したbodyとし、UTF-8長さprefix付き連結をHMAC-SHA-256する。Authorization、Idempotency-Key、X-Request-ID、X-Mirror-Lease、hop-by-hop headerは除外する。JSONでないbodyはミラー対象外とする。request hashはDB内比較専用でログ/APIには出さず、環境別の`prod/service-b/idempotency-hash-key`と`uat/service-b/idempotency-hash-key`で計算する。HMAC keyはproject epoch中固定のため、同一Idempotency-Keyは同じopaque keyになる。UAT DBのidempotency rowは最大手動再送期間を含む保持期間（60日以上）を設定し、その期間を過ぎたキー再利用はAPI契約上保証しない。重複時はrequest hashが同一なら保存済み結果を返し、異なる場合は409とする。トランザクションがrollbackした場合はkeyも確定しない。DB接続断で結果が不明な場合は自動再実行せず、キーとDB状態を調査してから再送する。
+
+## Prod mutation audit for failover reconciliation
+
+Prod Service BはIdempotency-Key、Correlation ID、Relay Assertionから判定したingressPath（relay/direct）、完了versionをidempotency rowへ業務更新と同じDB transactionで記録する。これはmutation完全性の照合用metadataであり、request/response bodyやPIIを含まず、Outboxや自動再送ではない。確定したmutation集合はProd DBから全件列挙できる。failover gap gateまたはGlobal UAT pauseがOPENの間は対象rowのcleanupを止め、gate close後90日まで保持する。証跡を全件照合できない場合はUAT mirrorを再開しない。
 
 ## 5. Migration
 

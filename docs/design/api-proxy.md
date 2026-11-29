@@ -10,7 +10,8 @@
 - Client name: `api.example.internal`
 - Private Custom Domain API mapping: root path `/`から対象REST APIの承認済みStageへ固定。未定義のmapping、stage、base pathは受け付けない。
 - Payload: JSONを初期対象。binaryは無効/対象外として明示し、必要になった場合はAllowlistを追加する。
-- API Gateway private APIのpayload上限は10 MB、private APIのヘッダー合計上限は8 KBだが、ミラー対象routeの有効payload上限はSQS本文上限（1 MiB）より小さい512 KiBに固定する。判定値はマスキング後のUTF-8 JSON本文とSQS MessageAttributesをAWS SDKの`SendMessage`入力単位で測定する。本文は`Buffer.byteLength(MessageBody,"utf8")`、各属性はName/DataTypeとString/NumberのUTF-8 byte、Binaryのraw byteを合算し、属性の型・名前を省略しない。`<= 512 * 1024`だけを許可し、512KiB+1 byteは`mirrorPayloadTooLarge`としてSQSへ送らず、本番応答を優先する。統合タイムアウトは8秒、Lambda① timeoutは7秒とし、LambdaがAPI Gatewayの応答後に継続しない。30秒遅延は同期経路ではなくLambda②の非同期障害試験で扱う。
+- Private API Gatewayのpayload上限は10 MB、ヘッダー合計上限は8 KBだが、Lambda同期Invokeのrequest/response payload上限は各6 MBである。安全余裕を取り、raw JSON request bodyとProd response bodyは各4 MiB以下、Lambda eventおよびLambda proxy response envelopeの直列化後payloadは各5 MiB以下に制限する。Request body/event上限超過はProdへ送る前に413で拒否する。Prod応答body/envelope上限はProd応答を受け取った後、Service Aへ返す前に検査し、契約違反時は本文を破棄したsanitized 502を返してmetric/alertを出す（HTTP 413とはしない）。Service Bはrequest body/response bodyを各4 MiB以下とする契約を持つ。binary、multipart、Base64 bodyは初期対象外とし、必要ならAPI契約・サイズ計算・限界値テストを再設計する。
+- ミラー対象routeの追加制限として、マスキング後のUTF-8 JSON本文とSQS MessageAttributes合計を512 KiB以下に固定する。判定値はAWS SDKの`SendMessage`入力単位で測定する。本文は`Buffer.byteLength(MessageBody,"utf8")`、各属性はName/DataTypeとString/NumberのUTF-8 byte、Binaryのraw byteを合算し、属性の型・名前を省略しない。`<= 512 * 1024`だけを許可し、512KiB+1 byteは`mirrorPayloadTooLarge`としてSQSへ送らず、本番応答を優先する。統合timeoutは8秒、Lambda① timeoutは7秒とし、LambdaがAPI Gatewayの応答後に継続しない。30秒遅延は同期経路ではなくLambda②の非同期障害試験で扱う。
 
 ## 2. 転送先固定
 
@@ -62,7 +63,7 @@ Lambda①はマスキング・SQS登録より前に、本番Bearerの存在、�
 
 未登録route、schema不正、AppConfig取得失敗、ポリシー不整合はUAT転送OFF。本番同期は継続する。`GET /health`などの運用APIは原則ミラー対象外とする。
 
-設定更新は実行Roleから分離したAppConfig writer Roleだけに許可し、変更requestの承認、CloudTrail監査、JSON Schema検証、version固定を必須とする。緊急停止は承認済みoperator workflowから再デプロイなしで変更できる。監査目的で直近versionを保存しても、取得・署名・schema・version・期限のいずれかが失敗したときに実行へ使ってはならない。Lambda①の実装はroute templateとmasking policy IDを有限集合で検証し、未知のID、URL、正規表現、スクリプトを拒否する。設定取得時にsignature検証が必要な環境では署名付きartifactを使う。
+設定更新は実行Roleから分離したAppConfig writer Roleだけに許可し、変更requestの承認、CloudTrail監査、JSON Schema検証、version固定を必須とする。緊急停止は承認済みoperator workflowから再デプロイなしで変更できる。Lambda①/②はAppConfig Data PlaneをAWS IAM認証付きTLSで取得し、取得失敗、schema/version/期限検証失敗時はfail-closedとし、last-known-goodを実行に使わない。独自artifact署名検証は設計・要件に含めない。Lambda①の実装はroute templateとmasking policy IDを有限集合で検証し、未知のID、URL、正規表現、スクリプトを拒否する。
 
 ### Route照合と正規化
 

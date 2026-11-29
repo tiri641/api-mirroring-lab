@@ -32,12 +32,14 @@ erDiagram
     integer outcome_status
     bigint outcome_version
     text outcome_digest
+    uuid correlation_id
+    text ingress_path
     timestamptz created_at
     timestamptz completed_at
   }
 ```
 
-`users.id`と`user_resource_versions.id`はProdのUUID、UATのHMAC IDを同じコードで扱えるようtext型とする。`user_resource_versions.version bigint NOT NULL CHECK (version > 0)`は新規登録時1、更新・削除成功ごとに単調増加し、ProdのETag/If-MatchとUATの順序検証に使う。`deleted` tombstoneはversionと非PII IDだけを保持し、PIIを含む`users`行はDELETE時に物理削除する。同一IDの再作成は禁止し、versionを1へ巻き戻さない。変更系APIの`Idempotency-Key`は必須で、Prod/UATの両方で形式とrequest hashを検証する。`email`は業務要件に応じてunique indexを追加するが、マスキング後の値の衝突policyを先にテストする。`updated_at`は更新時に必ず更新する。
+`users.id`と`user_resource_versions.id`はProdのUUID、UATのHMAC IDを同じコードで扱えるようtext型とする。`user_resource_versions.version bigint NOT NULL CHECK (version > 0)`は新規登録時1、更新・削除成功ごとに単調増加し、ProdのETag/If-MatchとUATの順序検証に使う。`deleted` tombstoneはversionと非PII IDだけを保持し、PIIを含む`users`行はDELETE時に物理削除する。同一IDの再作成は禁止し、versionを1へ巻き戻さない。変更系APIの`Idempotency-Key`は必須で、Prod/UATの両方で形式とrequest hashを検証する。Prodは各変更のopaque Idempotency-Key、UUID `correlation_id`、Relay Assertion検証結果から得た`ingress_path` (`relay`/`direct`)、完了versionをidempotency rowへ業務更新と同一transactionで保存する。これによりfailover期間の確定Prod mutation集合をDBから列挙できる。request body、response body、PIIは保存しない。これはOutboxや再送queueではなく、冪等性と完全性照合に使うtransactional metadataである。`email`は業務要件に応じてunique indexを追加するが、マスキング後の値の衝突policyを先にテストする。`updated_at`は更新時に必ず更新する。
 
 ## トランザクション
 
@@ -52,7 +54,7 @@ erDiagram
 
 - Primary Key: `users.id`, `user_resource_versions.id`, `idempotency_keys.key`
 - `user_resource_versions.version > 0` CHECK、楽観ロック用の更新条件。UATのIdempotency Key登録、版数検査、業務変更、版数/tombstone更新は同一PostgreSQL transaction。
-- `idempotency_keys`はrequest hash、status、opaque resource ID、version/digestだけを保持し、response bodyやPIIを保存しない。最大手動再送期間を含め60日以上保持し、期間経過後のkey再利用はAPI契約上保証しない。
+- `idempotency_keys`はrequest hash、status、opaque resource ID、version/digest、UUID Correlation ID、`ingress_path`だけを保持し、response bodyやPIIを保存しない。通常時は最低90日保持する。failover gap gateまたはGlobal UAT pauseがOPENの間は照合対象Prod idempotency rowの削除を停止し、close後90日まで保持する。実装時はDB lifecycle/cleanupでretention holdを保証する。行を削除した後のIdempotency-Key再利用はAPI契約上保証しない。
 - Index候補: `users.updated_at`, 検索要件がある場合のemail（Prod/UATで同じmigration）
 - DB roleはmigration ownerとruntime app roleを分離する。
 - SSL必須、statement/lock/idle transaction timeoutを設定する。
