@@ -20,7 +20,7 @@
 | FR-010 | Route 53 Private Hosted ZoneでFailoverする | 6 | 同一DNS名のPrimary/Secondaryを切替え、RTOを実測 |
 | FR-011 | 構造化ログ・CloudWatch/SNS/Dashboardを提供する | 5 | Correlation IDで処理経路を追跡 |
 | FR-012 | Fault Injectionをハンズオン専用にする | 8 | 本番とは別の検証AWSアカウントのみで実行し、本番ARNへの操作はSCP/IAMで拒否。非認証・期限切れ起動不可 |
-| FR-013 | プロキシとミラー対象payloadのサイズを制限する | 3/4 | raw JSON request/response bodyは各2 MiB以下、request path+query 10 KiB以下、headers 8 KiB以下、serialized Lambda request/response envelopeは各5 MiB以下。VPC外・Secret/Prod/SQS/DynamoDB権限なしのLambda⑥ REQUEST authorizerがintegration前にContent-Lengthを検査し、超過requestはLambda① invocation/Prod HTTP前に413とする。Content-Length/Chunked PoC失敗時はDNS切替を禁止。Prod response超過はbodyなし502+alarm。masked envelopeは332 KiB以下、failure metadataは8 KiB以下、failure queue body+全属性は340 KiB以下、DynamoDB failure itemは350 KiB以下。超過時はUATへ送らずProd応答を優先 |
+| FR-013 | プロキシとミラー対象payloadのサイズを制限する | 3/4 | raw JSON request/response bodyは各2,097,152 bytes以下。request path+queryは7,000 characters以下、request header values合計は7,500 UTF-8 bytes以下。AWS Private APIのhard quotaはcombined header values 8,000 bytes、absolute URL 8,192 characters。reserved authority/stage/mapping overhead 1,192 charactersを含めてもURL上限を超えない。Lambda⑥ REQUEST authorizerのContent-Length limitは2,097,152 bytesで、body-bearing operationだけを検証し、bodyless GET/DELETEの欠落/0 lengthを許可する。超過requestはLambda① invocation/Prod HTTP前に413とし、Content-Length/Chunked/header/url PoC不成立・不明時はDNS切替を禁止。Prod response超過はbodyなしsanitized 502+alarm。serialized Lambda request/response envelopeは各5 MiB以下。masked envelopeは332 KiB以下、failure metadataは8 KiB以下、failure queue body+全属性は340 KiB以下、DynamoDB failure itemは350 KiB以下。超過時はUATへ送らずProd応答を優先 |
 
 ## 3. 非機能要件
 

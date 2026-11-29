@@ -26,7 +26,7 @@ def normalize_origin(value: str) -> str:
         raise ValueError("endpoint must use HTTPS and include a hostname")
     if parsed.username is not None or parsed.password is not None:
         raise ValueError("userinfo is forbidden")
-    if parsed.path or parsed.query or parsed.fragment:
+    if parsed.path or parsed.query or parsed.fragment or "?" in value or "#" in value:
         raise ValueError("endpoint must be an origin without path, query, or fragment")
     if "*" in parsed.netloc or "%" in parsed.netloc:
         raise ValueError("wildcards and encoded hostnames are forbidden")

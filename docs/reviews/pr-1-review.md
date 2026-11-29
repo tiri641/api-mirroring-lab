@@ -86,3 +86,28 @@ Architect、Security、SRE、Cost、Code/QAを独立コンテキストで再起�
 | **重複統合後** | **0** | **4** | **9** | **3** | 全指摘の処置はこの記録の次回SHAレビューで確認する |
 
 修正方針: 指摘単位で周辺1文書だけ直すのをやめ、正本→派生設計→IAM/SG→Runbook→受入台帳/個別記録→静的checkerの関連範囲を一組で変更する。とくに再試行は`httpAttemptSlotsConsumed`をsequence台帳へ永続保持し、各HTTP送信前に条件付きで予約する。4枠消費後はSQS再配信をまたいでもUAT HTTPを追加せず、隔離保存だけを再試行する。
+
+## 2026-11-29 同一candidateレビュー（c8ea527）
+
+対象はbase `557fd0d6ea295ae2c1826c0ef7887feb59643499`からcandidate `c8ea527931e8b729401df2854cce362d5a939722`までの全差分。Architect、Security/機密情報、SRE、Cost、Code、QAの6役が独立して同一candidateを確認した。Critical 0、High 0、Medium 10、Low 6（root cause統合後）。Cost指摘なし。過去のbatch開始/終了時刻は記録されていないため所要時間は未記録とする。
+
+| ID | 重要度 | 不変条件 | 指摘と修正 | 回帰確認 |
+|---|---|---|---|---|
+| M-01 | Medium | API payload / authorizer security | Lambda⑥がVPC外でAuthorization headerを受け、public egressが残る。isolated subnet、Logs VPCE TCP 443限定egress、steady-state ENI権限なしへ変更しIAM/Network/Cost/TC-015を同期 | `test_payload_guard_has_logs_only_egress`、`test_payload_guard_steady_state_iam_has_no_eni_permissions`、checker |
+| M-02 | Medium | manual replay | Runbook/operator IAMでGroup round counterを解除前に予約する契約が不足。persistent `manualReplayRoundsConsumed < 3`を原子的に予約し、別failure record横断・actor・crash後も枠を戻さないよう統一 | Runbook/IAM/TC-029 mutation tests、checker |
+| M-03 | Medium | API payload limits | Private API combined header quota 8,000 bytes、URL 8,192 charactersを明記し、request budgetを7,500 bytes/7,000 charactersへ制限。header byteとURL characterの単位を分離 | quota数値mutation、TC-037、checker |
+| M-04 | Medium | migration gate | DNS切替前にContent-Length/chunked/header/full URLを含むTC-037 PoC合格を必須化。不合格・未実施・不明なら切替禁止 | `test_migration_cutover_requires_recorded_payload_poc_pass`、checker |
+| M-05 | Medium | payload invariant guard | authorizer Content-Length数値がbody capから独立して変わる余地を修正し、本文/authorizer/response数値を機械比較 | `test_authorizer_content_length_cap_matches_raw_body_contract`、`test_authorizer_does_not_exceed_body_limit_when_other_copy_remains` |
+| M-06 | Medium | traceability | ID reference suffixと要件ID重複を見逃す可能性を修正。case-insensitive token境界、各台帳の重複ID検査を追加 | malformed suffix、duplicate ID mutation tests、checker |
+| M-07 | Medium | review snapshot | reviewer間で異なるSHAを読むリスクを修正し、同一candidate SHA・同一batch・clean worktreeをREADME/checker/testで強制 | same-SHA mutation test、checker |
+| M-08 | Medium | performance attribution | Prod HTTP時間とSQS enqueue待ちを別フィールドで測定し、UTC run window、runId/Correlation ID突合、Logs Insights集計を記録 | `test_performance_strategy_names_timing_fields_and_aggregation`、TC-004、checker |
+| M-09 | Medium | test evidence | acceptance/individual record/test strategyの独立条件がcheckerで落ちていた。各文書別のboundary、deadline、manual replay gate、migration continuity guardを追加 | mutation suite、checker |
+| M-10 | Medium | requirement uniqueness | 受入欄の同じ要件IDが重複してもset化で隠れる点を修正し、requirements/traceability/acceptance/recordsで一意性を検査 | `test_duplicate_requirement_id_is_rejected`、checker |
+| L-01 | Low | Service A freeze | URL validatorが空の`?`/`#` delimiterを受け入れる境界を拒否 | `test_empty_query_delimiter_is_rejected`、`test_empty_fragment_delimiter_is_rejected` |
+| L-02 | Low | Markdown validation | reference-style local linksも壊れた参照先検査へ追加 | `test_reference_style_markdown_links_are_checked` |
+| L-03 | Low | TC-037 response boundary | response body/envelope上限+1時に本文なしsanitized 502となる期待値をacceptance/individual record双方へ追加 | TC-037 mutation tests、checker |
+| L-04 | Low | retry test evidence | retry strategyに27秒deadlineおよび残り8秒境界の試験条件を追加 | retry strategy mutation、checker |
+| L-05 | Low | manual replay test evidence | persistent counter、release前予約、quiescence/version gate、予約後crash、UAT HTTP 0回をstrategyへ追加 | manual replay strategy mutation、checker |
+| L-06 | Low | migration test evidence | freeze artifact digest、1秒probe、keep-alive、auth結果、mirror停止/再開時刻をstrategyへ追加 | migration strategy mutation、checker |
+
+この修正候補を固定した後、変更Invariantのownerと隣接cross-cut reviewerを同一SHAで再確認する。今回の再確認batchでは開始/完了UTC時刻と役割別所要時間を記録する。修正前candidateの承認は流用しない。

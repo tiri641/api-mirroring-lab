@@ -8,7 +8,7 @@
 4. Service Aの内容をcommit/hash/manifestで固定し、`apps/service-a/**`、`package.json`、lockfile、Dockerfile、runtime設定manifestを対象にfreeze commit SHAとSHA-256 manifestを`docs/testing/service-a-freeze.json`へ保存する。CIはPRの変更パスとmanifest差分を検知し、接続先/DNS設定の許可変更以外を失敗にする。
 5. Common/Prod/UATのAWS設計をsynth/Assertionsで確認（deployは承認後）。
 6. 中継基盤をmirroring OFFで検証。
-7. Service Aの接続先DNSを`api.example.internal`へ切替える。Alias recordのTTLは任意に短縮できないため、実際のtarget TTL、Resolver cache、client retryを記録する。
+7. DNS切替の前提条件は、Service A freeze artifactの記録に加え、body/header/path/full URLの上限とContent-Length/Chunked/header-normalizationのTC-037 PoC合格記録があること。失敗・未実施・結果不明ならDNSを変更しない。合格記録を承認者が確認した後に限り、Service Aの接続先DNSを`api.example.internal`へ切替える。Alias recordのTTLは任意に短縮できないため、実際のtarget TTL、Resolver cache、client retryを記録する。
 8. Primary経由のProd応答、auth、TLS、性能を確認。
 9. AppConfigをroute単位でON。
 10. SQS、Lambda②、UAT DBのCRUD/順序/冪等性を確認。

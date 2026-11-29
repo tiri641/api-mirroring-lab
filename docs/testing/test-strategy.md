@@ -29,12 +29,14 @@
 - AppConfig取得失敗は本番継続・UAT停止。
 - mask失敗/SQS timeoutは本番レスポンスを保持し、fire-and-forgetしない。
 - 408/425/429/500/502/503/504/timeoutはsequence台帳の永続`httpAttemptSlotsConsumed`で論理リクエスト全体4 HTTP試行まで。各送信前に条件付きslot予約し、SQS再配信/record保存失敗後も超過しないことを統合テストと合成fault serverで確認する。枠消費後は隔離record保存だけを再試行する。501/505を含むその他の4xx/5xxと400/401/403/404/412/415/422は再試行しない。409はIdempotency-Key再利用時の異なるhashとして隔離し、同一hashは元の2xx/204と`Idempotency-Replayed: true`で返す。
-- Performance suiteはProd p95をdirect baseline / relay mirror off / mirror normal / UAT delay / queue backlog / UAT stoppedの各条件で独立計測し、UAT遅延や滞留の障害分離中もProd p95/error rateを比較する。
+- Performance suiteはProd p95をdirect baseline / relay mirror off / mirror normal / UAT delay / queue backlog / UAT stoppedの各条件で独立計測し、UAT遅延や滞留の障害分離中もProd p95/error rateを比較する。各runは`runId`とUTC開始/終了をk6証跡へ記録する。Lambda①は単調時計でProd HTTP呼出し開始〜bounded response読取完了を`prodHttpDurationMs`、SQS SendMessage開始〜応答完了を`sqsEnqueueDurationMs`としてrequest logへ別記録する。Logs Insightsでrun時間窓の各p50/p95/p99を集計し、Correlation IDでk6 sampleとrequest logを照合する。Correlation IDをmetric dimensionにしない。
 - 同じIdempotency-Keyの再送でDB効果が1回。HMAC keyはproject epoch中固定し、in-place rotationは行わない。UAT idempotency rowは60日以上保持し、保証期間経過後の再利用は契約対象外とする。
 - 同一MessageGroupの順序、異なるGroupの並列。
-- `MirrorGroupBlocks`の条件付きblock、blocked後続の保全、先行再送成功後の監査付き解除、manual replay最大回数。
+- `MirrorGroupBlocks`の条件付きblock、blocked後続の保全、先行再送成功後の監査付き解除、manual replay最大回数。Replay Redではfailure recordの`manualReplayAttemptsConsumed`とGroupの`manualReplayRoundsConsumed`の永続counter、異なるfailure recordを跨ぐ3 round上限、Group release前のactor付きatomic reservation、予約後crashでも枠を戻さない条件を確認する。ESM Disabled・Lambda② executions=0・in-flight=0・UAT version一致を確かめ、gate不一致時はUAT HTTP 0回であることを確認する。
 - 生PII/token/bodyがログ/SQS/DLQにない。
-- Lambda⑥ REQUEST authorizerがbodyを受け取らずContent-Lengthだけを読み、API resource policyで対象REST APIに限定され、Lambda①/Prodへ到達させないこと。request headerは潜在的に機密としてevent全体をlog/serializeしない。Content-Length/chunked/missing headerのPoCが不成立なら接続先を切り替えない。
+- Retry Redは各Lambda invokeの27秒deadline、remaining timeが8秒ちょうどなら許可・8秒未満ならHTTPを開始しない境界を確認する。SQS再配信後も論理HTTP枠が保持される。
+- Lambda⑥ REQUEST authorizerはbodyを受け取らず、Content-Lengthと全header valueのUTF-8 byte長だけを検査し、event/header値をserialize/logしない。Lambda⑥をisolated subnetへ配置し、CloudWatch Logs VPCE SGのTCP 443だけへのegress、NAT/public routeなし、steady-state EC2 ENI permissionなしをCDK Assertionsで確認する。API resource policyは対象REST APIに限定し、Lambda①/Prodへ到達させない。Content-Length/chunked/header/path/URLのPoCが不成立なら接続先を切り替えない。
+- TC-021 migration continuityはService A freeze artifact digestを確認し、既存UI/API呼出しをPlaywrightで1秒間隔に継続する。既存keep-alive接続の再利用、認証結果、失敗数、最大連続gap、mirror停止/再開時刻・停止継続時間を同じUTC時系列の証跡へ記録する。テスト専用retryを追加しない。
 - `Host`/absolute URLでSSRFできない。
 - Route 53のPrimary/Secondaryの証明書、auth、contractが一致する。
 - DNS Firewallで各VPCの必要FQDN/CNAME chainだけが許可され、未許可名がblockされてもQNAMEが通常ログ・Alarmへ漏れない。Firewallのfail-closed挙動がProd依存DNSへ与える影響を分離検証する。

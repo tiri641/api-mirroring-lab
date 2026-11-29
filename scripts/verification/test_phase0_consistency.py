@@ -41,6 +41,10 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
         self.assertIn(old, text, f"fixture text not found in {relative_path}: {old}")
         path.write_text(text.replace(old, new, 1), encoding="utf-8")
 
+    def append_text(self, relative_path: str, addition: str) -> None:
+        path = self.root / relative_path
+        path.write_text(path.read_text(encoding="utf-8") + addition, encoding="utf-8")
+
     def run_checker(self) -> tuple[int, str]:
         CHECKER.ERRORS.clear()
         output = io.StringIO()
@@ -55,6 +59,17 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
         code, output = self.run_checker()
         self.assertNotEqual(code, 0, output)
         self.assertIn(message, output)
+
+    def mutate_in_line(self, relative_path: str, line_prefix: str, old: str, new: str) -> None:
+        path = self.root / relative_path
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for index, line in enumerate(lines):
+            if line.startswith(line_prefix):
+                self.assertIn(old, line, f"fixture text not found in {relative_path}: {old}")
+                lines[index] = line.replace(old, new, 1)
+                path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+                return
+        self.fail(f"fixture line not found in {relative_path}: {line_prefix}")
 
     def test_unmodified_snapshot_passes(self) -> None:
         code, output = self.run_checker()
@@ -135,9 +150,9 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
     def test_payload_boundaries_cover_metadata_and_path_headers(self) -> None:
         self.assert_mutation_rejected(
             "docs/testing/test-case-records.md",
-            "path+query 10 KiB/10 KiB+1、headers 8 KiB/8 KiB+1",
-            "path+query 10 KiB/10 KiB+1",
-            "TC-037 proxy boundaries is missing required contract",
+            "path+query 7000/7001 characters",
+            "path+query 7001/7002 characters",
+            "TC-037 proxy boundaries is missing required contract: path+query 7000/7001 characters",
         )
 
     def test_payload_guard_rejects_before_relay_or_prod(self) -> None:
@@ -148,12 +163,12 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
             "TC-037 record authorizer isolation is missing required contract",
         )
 
-    def test_payload_guard_stays_outside_vpc(self) -> None:
+    def test_payload_guard_has_logs_only_egress(self) -> None:
         self.assert_mutation_rejected(
             "docs/design/network-dns-tls.md",
-            "Lambda⑥ Payload GuardはVPC外",
-            "Lambda⑥ Payload GuardはVPC内",
-            "payload authorizer network is missing required contract",
+            "| Lambda⑥ | Common CloudWatch Logs VPCE SG | 443 | isolated subnet、Logs endpointだけ。NAT/public route/Prod/UAT/その他egressなし |",
+            "| Lambda⑥ | 0.0.0.0/0 | 443 | public egress |",
+            "Lambda⑥ egress must be limited to the CloudWatch Logs endpoint on TCP 443",
         )
 
     def test_freeze_manifest_requires_exact_origin_allowlist(self) -> None:
@@ -186,6 +201,189 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
             "SQS/DLQは`SSE-SQS`",
             "SQS/DLQは`SSE-KMS`",
             "cost encryption contract is missing: `SSE-SQS`",
+        )
+
+    def test_authorizer_content_length_cap_matches_raw_body_contract(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/design/api-proxy.md",
+            "| Lambda⑥ Content-Length authorizer maximum | 2,097,152 bytes |",
+            "| Lambda⑥ Content-Length authorizer maximum | 3,145,728 bytes |",
+            "Lambda⑥ Content-Length authorizer maximum must equal 2097152; found 3145728",
+        )
+
+    def test_private_api_header_quota_uses_aws_byte_limit(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/design/api-proxy.md",
+            "| Request combined header values maximum | 7,500 bytes |",
+            "| Request combined header values maximum | 8,001 bytes |",
+            "Request combined header values maximum must equal 7500; found 8001",
+        )
+
+    def test_private_api_url_limit_reserves_fixed_authority(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/design/api-proxy.md",
+            "| Request path+query maximum | 7,000 characters |",
+            "| Request path+query maximum | 8,193 characters |",
+            "Request path+query maximum must equal 7000; found 8193",
+        )
+
+    def test_tc037_uses_private_api_header_byte_boundary(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/test-case-records.md",
+            "combined header values 7500/7501 UTF-8 bytes",
+            "combined header values 7501/7502 UTF-8 bytes",
+            "TC-037 proxy boundaries is missing required contract: combined header values 7500/7501 UTF-8 bytes",
+        )
+
+    def test_authorizer_does_not_exceed_body_limit_when_other_copy_remains(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/design/api-proxy.md",
+            "| JSON request body maximum | 2,097,152 bytes |",
+            "| JSON request body maximum | 3,145,728 bytes |",
+            "authorizer body limit differs from FR-013 and TC-037",
+        )
+
+    def test_migration_cutover_requires_recorded_payload_poc_pass(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/operations/migration.md",
+            "TC-037 PoC合格記録",
+            "TC-037 PoC記録",
+            "migration cutover PoC gate is missing required contract: TC-037 PoC合格記録",
+        )
+
+    def test_group_reopen_runbook_reserves_persistent_round_before_release(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/operations/runbooks.md",
+            "manualReplayRoundsConsumed < 3",
+            "manualReplayRoundsConsumed < 30",
+            "manual replay runbook: manualReplayRoundsConsumed must remain a persistent maximum of 3",
+        )
+
+    def test_group_reopen_operator_iam_has_atomic_round_condition(self) -> None:
+        self.mutate_in_line(
+            "docs/design/iam-security.md",
+            "| DLQ operator |",
+            "Group release前に",
+            "Group release後に",
+        )
+        code, output = self.run_checker()
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("manual replay operator IAM Group round reservation is missing required contract: Group release前", output)
+
+    def test_payload_guard_has_logs_only_egress(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/design/network-dns-tls.md",
+            "| Lambda⑥ | Common CloudWatch Logs VPCE SG | 443 |",
+            "| Lambda⑥ | 0.0.0.0/0 | 443 |",
+            "Lambda⑥ egress must be limited to the CloudWatch Logs endpoint on TCP 443",
+        )
+
+    def test_payload_guard_steady_state_iam_has_no_eni_permissions(self) -> None:
+        baseline_code, baseline_output = self.run_checker()
+        self.assertEqual(baseline_code, 0, f"mutation test requires a green baseline:\n{baseline_output}")
+        self.mutate_in_line(
+            "docs/design/iam-security.md",
+            "| Lambda⑥ Payload Guard |",
+            "EC2 ENI permissionsなし",
+            "EC2 ENI permissionsあり",
+        )
+        code, output = self.run_checker()
+        self.assertNotEqual(code, 0, output)
+        self.assertIn("Lambda⑥ steady-state IAM must exclude EC2 network-interface permissions", output)
+
+    def test_payload_guard_vpc_attachment_permissions_are_temporary(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/design/iam-security.md",
+            "VPC attachment ENI permissions",
+            "VPC attach permissions",
+            "payload authorizer provisioning IAM is missing required contract: VPC attachment ENI permissions",
+        )
+
+    def test_requirement_and_acceptance_reference_suffixes_are_rejected(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/acceptance-tests.md",
+            "FR-001/FR-003/FR-004/FR-006/CT-001",
+            "FR-001x/FR-003/FR-004/FR-006/CT-001",
+            "malformed requirement reference FR-001x",
+        )
+
+    def test_traceability_tc_reference_suffix_is_rejected(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/requirements/traceability.md",
+            "| FR-001 | [基本設計](../architecture/basic-design.md)、[APIプロキシ](../design/api-proxy.md) | TC-001 |",
+            "| FR-001 | [基本設計](../architecture/basic-design.md)、[APIプロキシ](../design/api-proxy.md) | TC-001x |",
+            "malformed TC reference TC-001x",
+        )
+
+    def test_duplicate_requirement_id_is_rejected(self) -> None:
+        row = "| FR-001 | サービスAはNext.js画面からユーザーCRUDを実行する | 1 | 直接接続で登録・一覧・取得・更新・削除が成功 |"
+        self.assert_mutation_rejected(
+            "docs/requirements/requirements.md",
+            row,
+            row + "\n" + row,
+            "duplicate requirement FR-001 in requirements table",
+        )
+
+    def test_review_rule_requires_same_sha_for_entire_batch(self) -> None:
+        self.assert_mutation_rejected(
+            ".github/agents/README.md",
+            "同じcandidate SHAを同一review batchで読む",
+            "reviewerごとにcandidate SHAを選び別々のbatchで読む",
+            "review freeze procedure missing: same candidate SHA and batch",
+        )
+
+    def test_reference_style_markdown_links_are_checked(self) -> None:
+        self.append_text("README.md", "\n\n[API specification][missing-api-spec]\n\n[missing-api-spec]: ./docs/missing-api-spec.md\n")
+        baseline_code, baseline_output = self.run_checker()
+        self.assertNotEqual(baseline_code, 0, baseline_output)
+        self.assertIn("broken local Markdown path", baseline_output)
+
+    def test_tc037_response_body_limit_is_guarded_in_acceptance(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/acceptance-tests.md",
+            "Prod response body 2 MiB/2 MiB+1とresponse envelope 5 MiB/5 MiB+1は超過時bodyなしsanitized 502",
+            "Prod response body upper boundary is not specified",
+            "TC-037 acceptance response size boundary is missing required contract: Prod response body 2 MiB/2 MiB+1",
+        )
+
+    def test_tc037_response_body_limit_is_guarded_in_individual_record(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/test-case-records.md",
+            "Prod response body 2 MiB/2 MiB+1",
+            "Prod response upper boundary omitted",
+            "TC-037 record response size boundary is missing required contract: Prod response body 2 MiB/2 MiB+1",
+        )
+
+    def test_retry_strategy_includes_execution_deadline_boundary(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/test-strategy.md",
+            "27秒deadline",
+            "28秒deadline",
+            "retry deadline strategy is missing required contract: 27秒deadline",
+        )
+
+    def test_manual_replay_strategy_includes_persistent_reservation_and_gates(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/test-strategy.md",
+            "manualReplayRoundsConsumed",
+            "manualReplayRoundCounter",
+            "manual replay test strategy is missing required contract: manualReplayRoundsConsumed",
+        )
+
+    def test_performance_strategy_names_timing_fields_and_aggregation(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/test-strategy.md",
+            "prodHttpDurationMs",
+            "prodHttpTimeMs",
+            "PF-001 strategy measurement is missing required contract: prodHttpDurationMs",
+        )
+
+    def test_migration_strategy_records_continuity_evidence(self) -> None:
+        self.assert_mutation_rejected(
+            "docs/testing/test-strategy.md",
+            "freeze artifact digest",
+            "frozen artifact digest",
+            "TC-021 migration test strategy is missing required contract: freeze artifact digest",
         )
 
 

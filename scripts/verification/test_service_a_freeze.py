@@ -67,6 +67,14 @@ class ServiceAEndpointAllowlistTests(unittest.TestCase):
             with self.subTest(value=value), self.assertRaises(ValueError):
                 FREEZE.validate_endpoint(value, self.allowed)
 
+    def test_empty_query_delimiter_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            FREEZE.validate_endpoint("https://api.example.internal?", self.allowed)
+
+    def test_empty_fragment_delimiter_is_rejected(self) -> None:
+        with self.assertRaises(ValueError):
+            FREEZE.validate_endpoint("https://api.example.internal#", self.allowed)
+
     def test_empty_or_wildcard_allowlist_is_rejected(self) -> None:
         for allowed in ([], ["https://*.example.internal"]):
             with self.subTest(allowed=allowed), self.assertRaises(ValueError):

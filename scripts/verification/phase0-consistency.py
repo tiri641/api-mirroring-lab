@@ -12,12 +12,15 @@ from urllib.parse import unquote, urlsplit
 
 ROOT = Path(__file__).resolve().parents[2]
 TC_ID_RE = re.compile(r"TC-\d{3}")
-TC_REFERENCE_RE = re.compile(r"(?<![A-Z0-9-])TC-\d{3}(?!\d)")
+TC_REFERENCE_RE = re.compile(r"(?<![A-Za-z0-9-])TC-\d{3}(?![A-Za-z0-9-])")
+TC_REFERENCE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])TC-\d{3}[A-Za-z0-9-]+")
 TC_PREFIX_RE = re.compile(r"^TC-")
 REQ_ID_RE = re.compile(r"(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-\d{3}")
-REQ_REFERENCE_RE = re.compile(r"(?<![A-Z0-9-])(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-\d{3}(?!\d)")
+REQ_REFERENCE_RE = re.compile(r"(?<![A-Za-z0-9-])(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-\d{3}(?![A-Za-z0-9-])")
+REQ_REFERENCE_TOKEN_RE = re.compile(r"(?<![A-Za-z0-9-])(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-\d{3}[A-Za-z0-9-]+")
 REQ_PREFIX_RE = re.compile(r"^(?:FR|AV|PF|SE|OP|CO|MG|CT|QA)-")
 MD_LINK_RE = re.compile(r"\[[^\]]*\]\(([^)]+)\)")
+MD_REFERENCE_DEF_RE = re.compile(r"(?m)^ {0,3}\[([^\]]+)\]:[ \t]*(<[^>]+>|\S+)")
 ERRORS: list[str] = []
 
 
@@ -58,10 +61,28 @@ def require_text(label: str, text: str, required: tuple[str, ...]) -> None:
             fail(f"{label} is missing required contract: {phrase}")
 
 
+def numeric_table_limit(text: str, label: str, unit: str) -> int | None:
+    matches = re.findall(
+        rf"^\|\s*{re.escape(label)}\s*\|\s*([0-9,]+)\s+{re.escape(unit)}\s*\|$",
+        text,
+        re.MULTILINE,
+    )
+    if len(matches) != 1:
+        fail(f"API limit table must contain exactly one {label} value in {unit}")
+        return None
+    return int(matches[0].replace(",", ""))
+
+
 def extract_tc_references(label: str, cell: str) -> set[str]:
-    for malformed in re.findall(r"(?<![A-Z0-9-])TC-\d{4,}(?!\d)", cell):
+    for malformed in TC_REFERENCE_TOKEN_RE.findall(cell):
         fail(f"{label} contains malformed TC reference {malformed}")
     return set(TC_REFERENCE_RE.findall(cell))
+
+
+def extract_requirement_references(label: str, cell: str) -> set[str]:
+    for malformed in REQ_REFERENCE_TOKEN_RE.findall(cell):
+        fail(f"{label} contains malformed requirement reference {malformed}")
+    return set(REQ_REFERENCE_RE.findall(cell))
 
 
 def check_tc_documents() -> None:
@@ -81,7 +102,7 @@ def check_tc_documents() -> None:
             continue
         if tc in acceptance_map:
             fail(f"duplicate {tc} in acceptance ledger")
-        acceptance_map[tc] = set(REQ_REFERENCE_RE.findall(cells[2]))
+        acceptance_map[tc] = extract_requirement_references(f"{tc} acceptance", cells[2])
         if cells[3] != "未実施":
             fail(f"{tc} acceptance status must remain 未実施 in Phase 0")
 
@@ -91,7 +112,7 @@ def check_tc_documents() -> None:
             continue
         if tc in record_map:
             fail(f"duplicate {tc} in individual test records")
-        record_map[tc] = set(REQ_REFERENCE_RE.findall(cells[1]))
+        record_map[tc] = extract_requirement_references(f"{tc} record", cells[1])
         if cells[6] != "未実施":
             fail(f"{tc} record status must remain 未実施 in Phase 0")
 
@@ -121,7 +142,13 @@ def check_tc_documents() -> None:
             fail(f"duplicate requirement {req} in traceability table")
         trace_req_map[req] = extract_tc_references(f"{req} traceability", cells[2])
 
-    requirement_ids = {req for req, _ in requirement_rows}
+    requirement_row_ids = [req for req, _ in requirement_rows]
+    seen_requirement_ids: set[str] = set()
+    for req in requirement_row_ids:
+        if req in seen_requirement_ids:
+            fail(f"duplicate requirement {req} in requirements table")
+        seen_requirement_ids.add(req)
+    requirement_ids = set(requirement_row_ids)
     if set(trace_req_map) != requirement_ids:
         fail(
             "requirement set mismatch: "
@@ -222,7 +249,15 @@ def check_cross_document_invariants() -> None:
     retry = (ROOT / "docs/design/retry-observability.md").read_text(encoding="utf-8")
     iam = (ROOT / "docs/design/iam-security.md").read_text(encoding="utf-8")
     network = (ROOT / "docs/design/network-dns-tls.md").read_text(encoding="utf-8")
+    runbooks = (ROOT / "docs/operations/runbooks.md").read_text(encoding="utf-8")
+    migration = (ROOT / "docs/operations/migration.md").read_text(encoding="utf-8")
     requirements_text = (ROOT / "docs/requirements/requirements.md").read_text(encoding="utf-8")
+    requirement_rows = read_table_rows(
+        ROOT / "docs/requirements/requirements.md",
+        REQ_ID_RE,
+        REQ_PREFIX_RE,
+        "requirement",
+    )
     acceptance_rows = read_table_rows(ROOT / "docs/testing/acceptance-tests.md", TC_ID_RE, TC_PREFIX_RE, "TC")
     record_rows = read_table_rows(ROOT / "docs/testing/test-case-records.md", TC_ID_RE, TC_PREFIX_RE, "TC")
     records_text = (ROOT / "docs/testing/test-case-records.md").read_text(encoding="utf-8")
@@ -247,13 +282,68 @@ def check_cross_document_invariants() -> None:
     acceptance_015 = table_row(acceptance_rows, "TC-015")
 
     require_text("API payload contract", api, ("2 MiB", "5 MiB", "6 MB", "Lambda⑥", "Content-Length", "REQUEST authorizer"))
-    require_text("payload authorizer contract", api, ("bodyは含まれない", "header値をserialize/logしない", "status override 413", "missing/ambiguous lengthはfail-closed"))
-    require_text("payload authorizer IAM", iam, ("Lambda⑥ Payload Guard", "Lambda resource policy", "VPC/SG", "Secrets Manager", "SQS", "DynamoDB"))
-    require_text("payload authorizer network", network, ("Lambda⑥ Payload GuardはVPC外", "resource policy", "Prod/UAT/Secret/SQS/DynamoDBへ通信する経路を持たない"))
+    require_text("payload authorizer contract", api, ("bodyは含まれない", "header値をserialize/logしない", "status override 413", "Content-Length limit=2,097,152 bytes", "bodyless GET/DELETEはContent-Lengthなしまたは0だけ許可"))
+    lambda6_iam_rows = [line for line in iam.splitlines() if line.startswith("| Lambda⑥ Payload Guard |")]
+    if len(lambda6_iam_rows) != 1:
+        fail("IAM design must contain exactly one Lambda⑥ Payload Guard role row")
+    else:
+        lambda6_iam = lambda6_iam_rows[0]
+        require_text("payload authorizer IAM", lambda6_iam, ("Lambda resource policy", "steady-state execution roleにEC2 ENI permissionsなし", "Secrets Manager", "SQS", "DynamoDB", "internet/任意public egress"))
+        if "EC2 ENI permissionsあり" in lambda6_iam:
+            fail("Lambda⑥ steady-state IAM must exclude EC2 network-interface permissions")
+    require_text("payload authorizer provisioning IAM", iam, ("VPC attachment ENI permissions", "attach完了後のCDK follow-upで除去"))
+    require_text(
+        "payload authorizer network",
+        network,
+        (
+            "Lambda⑥ Payload GuardはCommon VPCのisolated subnet",
+            "CloudWatch Logs VPCE SGへのTCP 443だけ",
+            "NAT/Internet Gateway/public routeは置かず",
+            "Prod/UAT/その他resourceへの接続を拒否",
+        ),
+    )
     require_text("payload authorizer architecture", (ROOT / "docs/architecture/basic-design.md").read_text(encoding="utf-8"), ("REQUEST authorizer", "Lambda⑥", "413 mapping"))
     require_text("API proxy SQS contract", api, ("masked envelope body+全属性を332 KiB以下", "failure metadataを8 KiB以下", "failure queue body+全属性を340 KiB以下"))
     require_text("SQS payload source", sqs, ("元masked envelope（bodyと引き継ぐ全属性の合計）は332 KiB以下", "失敗metadataは最大8 KiB", "failure queue合計が340 KiBを超えない"))
     require_text("retry ledger size", retry, ("DynamoDB全attribute itemは350 KiB以下", "400 KB"))
+
+    numeric_limits = {
+        "JSON request body maximum": (numeric_table_limit(api, "JSON request body maximum", "bytes"), 2_097_152),
+        "Lambda⑥ Content-Length authorizer maximum": (numeric_table_limit(api, "Lambda⑥ Content-Length authorizer maximum", "bytes"), 2_097_152),
+        "Prod response body maximum": (numeric_table_limit(api, "Prod response body maximum", "bytes"), 2_097_152),
+        "Request path+query maximum": (numeric_table_limit(api, "Request path+query maximum", "characters"), 7_000),
+        "Request combined header values maximum": (numeric_table_limit(api, "Request combined header values maximum", "bytes"), 7_500),
+        "Private API URL hard maximum": (numeric_table_limit(api, "Private API URL hard maximum", "characters"), 8_192),
+        "Private API combined header values hard quota": (numeric_table_limit(api, "Private API combined header values hard quota", "bytes"), 8_000),
+        "Reserved authority/stage/mapping overhead": (numeric_table_limit(api, "Reserved authority/stage/mapping overhead", "characters"), 1_192),
+    }
+    for label, (actual, expected) in numeric_limits.items():
+        if actual is not None and actual != expected:
+            fail(f"{label} must equal {expected}; found {actual}")
+    request_body_limit = numeric_limits["JSON request body maximum"][0]
+    authorizer_body_limit = numeric_limits["Lambda⑥ Content-Length authorizer maximum"][0]
+    response_body_limit = numeric_limits["Prod response body maximum"][0]
+    if request_body_limit is not None and authorizer_body_limit is not None and authorizer_body_limit != request_body_limit:
+        fail("authorizer body limit differs from FR-013 and TC-037")
+    if request_body_limit is not None and response_body_limit is not None and response_body_limit != request_body_limit:
+        fail("Prod response body limit differs from the documented JSON body maximum")
+    path_limit = numeric_limits["Request path+query maximum"][0]
+    url_limit = numeric_limits["Private API URL hard maximum"][0]
+    url_overhead = numeric_limits["Reserved authority/stage/mapping overhead"][0]
+    header_limit = numeric_limits["Request combined header values maximum"][0]
+    header_quota = numeric_limits["Private API combined header values hard quota"][0]
+    if path_limit is not None and url_limit is not None and url_overhead is not None and path_limit + url_overhead > url_limit:
+        fail("path+query plus reserved authority/stage/mapping overhead exceeds the private API URL quota")
+    if header_limit is not None and header_quota is not None and header_limit > header_quota:
+        fail("request header-value budget exceeds the private API combined header-value quota")
+
+    fr013_rows = [row for req, row in requirement_rows if req == "FR-013"]
+    if len(fr013_rows) != 1:
+        fail("expected exactly one FR-013 requirement row")
+    elif not all(term in " ".join(fr013_rows[0]) for term in ("2,097,152 bytes", "7,000 characters", "7,500 UTF-8 bytes", "8,000 bytes", "8,192 characters")):
+        fail("FR-013 must match the body, path/query, request header, and AWS hard quota values")
+    if "2 MiB" not in api:
+        fail("Content-Length authorizer cap must remain equivalent to the 2 MiB raw-body contract")
 
     for label, cells in (("FR-006", [row for row_id, row in read_table_rows(ROOT / "docs/requirements/requirements.md", REQ_ID_RE, REQ_PREFIX_RE, "requirement") if row_id == "FR-006"]),):
         if len(cells) != 1:
@@ -266,6 +356,7 @@ def check_cross_document_invariants() -> None:
         fail("TC-009/TC-010 cumulative HTTP attempt limit must equal 4")
     require_text("retry contract", requirements_text, ("httpAttemptSlotsConsumed", "残り8秒未満"))
     require_text("retry strategy", strategy, ("httpAttemptSlotsConsumed", "SQS再配信"))
+    require_text("retry deadline strategy", strategy, ("27秒deadline", "8秒ちょうど", "8秒未満", "HTTPを開始しない"))
     require_text("retry deadline record", " ".join(record_009[3:5]), ("27秒", "8秒未満", "追加HTTP枠なし"))
     require_text("failure classification", record_010[3], ("3xxは`redirect`", "501/505は`unsupportedHttp`"))
 
@@ -274,6 +365,7 @@ def check_cross_document_invariants() -> None:
         ("manualReplayAttemptsConsumed", iam, "manual replay IAM"),
         ("manualReplayRoundsConsumed", sqs, "manual replay ledger"),
         ("manualReplayRoundsConsumed", iam, "manual replay IAM"),
+        ("manualReplayRoundsConsumed", runbooks, "manual replay runbook"),
     )
     for counter, source, label in replay_counter_contracts:
         limits = re.findall(rf"\b{re.escape(counter)}\s*<\s*(\d+)\b", source)
@@ -290,6 +382,16 @@ def check_cross_document_invariants() -> None:
         " ".join(acceptance_029),
         ("ESM Disabled", "executions=0", "in-flight=0", "version一致", "manualReplayAttemptsConsumed", "manualReplayRoundsConsumed", "4回目"),
     )
+    require_text("manual replay runbook Group round reservation", runbooks, ("Group解除の直前", "manualReplayRoundsConsumed < 3", "round counterを原子的に+1予約", "operator actor", "予約後crashでも枠を戻さない"))
+    dlq_operator_rows = [line for line in iam.splitlines() if line.startswith("| DLQ operator |")]
+    if len(dlq_operator_rows) != 1:
+        fail("IAM design must contain exactly one DLQ operator role row")
+    else:
+        require_text(
+            "manual replay operator IAM Group round reservation",
+            dlq_operator_rows[0],
+            ("manualReplayRoundsConsumed < 3", "Group release前", "atomic counter increment", "actor/changeId"),
+        )
 
     for edge in (
         "| Service A ALB SG | Service A task SG | 3000 |",
@@ -298,13 +400,27 @@ def check_cross_document_invariants() -> None:
     ):
         if edge not in network:
             fail(f"network design is missing ALB target egress: {edge}")
+    lambda6_egress_rows = [
+        split_table_row(line)
+        for line in network.splitlines()
+        if line.startswith("| Lambda⑥ |")
+    ]
+    if len(lambda6_egress_rows) != 1 or lambda6_egress_rows[0][:3] != [
+        "Lambda⑥",
+        "Common CloudWatch Logs VPCE SG",
+        "443",
+    ]:
+        fail("Lambda⑥ egress must be limited to the CloudWatch Logs endpoint on TCP 443")
+    elif not all(term in lambda6_egress_rows[0][3] for term in ("isolated subnet", "NAT/public route", "Prod/UAT")):
+        fail("Lambda⑥ egress row must deny NAT/public route and Prod/UAT destinations")
 
     require_text("TC-030 SQS boundaries", " ".join(record_030 + acceptance_030), ("332 KiB/332 KiB+1", "8 KiB/8 KiB+1", "340 KiB/340 KiB+1", "350 KiB/350 KiB+1"))
-    require_text("TC-037 proxy boundaries", " ".join(record_037), ("2 MiB/2 MiB+1", "path+query 10 KiB/10 KiB+1", "headers 8 KiB/8 KiB+1", "5 MiB/5 MiB+1"))
+    require_text("TC-037 proxy boundaries", " ".join(record_037), ("2 MiB/2 MiB+1", "path+query 7000/7001 characters", "combined header values 7500/7501 UTF-8 bytes", "absolute URL 8192/8193 characters", "Gateway hard-quota header values 8000/8001 bytes", "5 MiB/5 MiB+1"))
+    require_text("TC-037 acceptance proxy boundaries", " ".join(acceptance_037), ("2 MiB/2 MiB+1", "path+query 7000/7001 characters", "combined header values 7500/7501 UTF-8 bytes", "absolute URL 8192/8193 characters", "combined header values 8000/8001 bytes"))
     require_text("TC-037 acceptance authorizer isolation", " ".join(acceptance_037), ("Content-Length", "Lambda①", "Prod HTTP", "0回", "chunked", "DNS切替を禁止"))
     require_text("TC-037 record authorizer isolation", " ".join(record_037), ("Content-Length", "Lambda①", "Prod HTTP", "0回", "chunked", "DNS切替を禁止"))
-    require_text("TC-015 acceptance authorizer IAM", " ".join(acceptance_015), ("Lambda①〜⑥", "Lambda⑥", "API invoke resource policy限定", "VPC/Secret/SQS権限なし"))
-    require_text("TC-015 record authorizer IAM", " ".join(record_015), ("Lambda①〜⑥", "Lambda⑥", "resource-based invoke permission", "no VPC/no secret"))
+    require_text("TC-015 acceptance authorizer IAM", " ".join(acceptance_015), ("Lambda①〜⑥", "Lambda⑥", "API invoke resource policy限定", "isolated subnet", "CloudWatch Logs VPCE egressだけ", "steady-state EC2 permissionsなし"))
+    require_text("TC-015 record authorizer IAM", " ".join(record_015), ("Lambda①〜⑥", "Lambda⑥", "resource-based invoke permission", "isolated subnet", "Logs VPCE only", "steady-state EC2 ENI permissionなし"))
 
     if freeze.get("allowedRuntimeConfigPaths") != ["SERVICE_B_BASE_URL"]:
         fail("Service A freeze exceptions must allow SERVICE_B_BASE_URL only")
@@ -315,9 +431,17 @@ def check_cross_document_invariants() -> None:
 
     for label, cells in (("acceptance", acceptance_004), ("record", record_004)):
         require_text(f"TC-004 performance {label}", " ".join(cells), ("p50", "p95", "p99", "同期Prod HTTP", "SQS enqueue待ち時間", "300ms"))
+    require_text("PF-001 strategy measurement", strategy, ("prodHttpDurationMs", "sqsEnqueueDurationMs", "runId", "Logs Insights", "Correlation IDをmetric dimensionにしない"))
+    require_text("PF-001 observability fields", retry, ("prodHttpDurationMs", "sqsEnqueueDurationMs", "monotonic clock", "Correlation ID", "p50/p95/p99"))
+    require_text("manual replay test strategy", strategy, ("manualReplayAttemptsConsumed", "manualReplayRoundsConsumed", "異なるfailure record", "予約後crash", "ESM Disabled", "in-flight=0", "UAT HTTP 0回"))
     tc017 = table_row(acceptance_rows, "TC-017")
     require_text("TC-017 alarm acceptance", " ".join(tc017), ("0/1 breach", "2/3", "3/3"))
     require_text("TC-021 migration record", " ".join(record_021), ("1秒間隔", "最大連続gap", "失敗数", "auth成功結果", "mirror停止/再開時刻", "停止継続時間"))
+    require_text("TC-021 migration test strategy", strategy, ("freeze artifact digest", "1秒間隔", "keep-alive", "認証結果", "mirror停止/再開時刻"))
+    require_text("migration cutover PoC gate", migration, ("TC-037 PoC合格記録", "失敗・未実施・結果不明ならDNSを変更しない"))
+
+    for label, cells in (("acceptance", acceptance_037), ("record", record_037)):
+        require_text(f"TC-037 {label} response size boundary", " ".join(cells), ("Prod response body 2 MiB/2 MiB+1", "response envelope 5 MiB/5 MiB+1", "bodyなしsanitized 502"))
 
     require_text("encryption design", iam, ("CloudWatch LogsはCloudWatch Logsの標準サービス管理暗号化", "`SSE-SQS`", "Customer managed KMS keyおよびSQS `SSE-KMS`は採用しない"))
     require_text("cost encryption assumption", cost, ("SSE-SQS", "Customer managed KMS key", "SSE-KMS"))
@@ -341,7 +465,9 @@ def check_markdown() -> None:
         fences = sum(1 for line in text.splitlines() if line.startswith("```") or line.startswith("~~~"))
         if fences % 2:
             fail(f"unbalanced Markdown code fence: {path.relative_to(ROOT)}")
-        for target in MD_LINK_RE.findall(text):
+        targets = MD_LINK_RE.findall(text)
+        targets.extend(match.group(2) for match in MD_REFERENCE_DEF_RE.finditer(text))
+        for target in targets:
             target = target.strip().strip("<>")
             parsed = urlsplit(target)
             if parsed.scheme or parsed.netloc or not parsed.path:
@@ -368,6 +494,8 @@ def check_review_freeze_procedure() -> None:
     for phrase in required:
         if phrase not in readme:
             fail(f"review freeze procedure missing: {phrase}")
+    if "独立reviewerは同じcandidate SHAを同一review batchで読む" not in readme:
+        fail("review freeze procedure missing: same candidate SHA and batch")
 
 
 def check_encryption_cost_modes() -> None:

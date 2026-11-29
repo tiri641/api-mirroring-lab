@@ -4,16 +4,18 @@
 
 | VPC | CIDR | 主要リソース | Peering |
 |---|---|---|---|
-| Common | 10.0.0.0/16 | Internal ALB A、Service A、Lambda①②③④⑤、API Gateway VPCE、ECR/Logs/Secrets/SQS/AppConfigData/Lambda endpoint、DynamoDB Gateway Endpoint、Route 53 Resolver DNS Firewall | Prod、UAT |
+| Common | 10.0.0.0/16 | Internal ALB A、Service A、Lambda①②③④⑤、Lambda⑥ isolated subnet、API Gateway VPCE、ECR/Logs/Secrets/SQS/AppConfigData/Lambda endpoint、DynamoDB Gateway Endpoint、Route 53 Resolver DNS Firewall | Prod、UAT |
 | Prod | 10.1.0.0/16 | Internal ALB、ECS B、RDS Prod、ECR/Logs/Secrets endpoints | Commonのみ |
 | UAT | 10.2.0.0/16 | Internal ALB、ECS B、RDS UAT、ECR/Logs/Secrets endpoints | Commonのみ |
 
-各VPCは2 AZのprivate app subnetとDB subnetを持つ。ECS serviceとLambdaは選択した1 AZのprivate subnetだけを使い、各ECS serviceは1 taskで稼働する。ALB subnetは各AZで`/27`以上かつ8個以上の空きIPを確保し、RDS DB subnet groupは2AZ以上にする。NAT Gatewayは第一案では使わず、各VPCにECR API/DKR Interface Endpoint、S3 Gateway Endpoint、CloudWatch Logs、Secrets Managerを置く。CommonにはさらにSQS、AppConfigData、Lambda control plane、execute-api Interface EndpointとDynamoDB Gateway Endpointを置く。AppConfig Data Plane clientだけが使うため、AppConfig control-plane Interface Endpointは作らない。Lambda②/⑤が`UpdateEventSourceMapping`やDLQ guardを実行する制御プレーン経路はLambda Interface Endpointを使用し、インターネット経路へフォールバックしない。Interface Endpointは`privateDnsEnabled=true`を明示し、各サービスの標準プライベート名をVPC内で解決する。カスタムメトリクスは`cloudwatch:PutMetricData`ではなくCloudWatch LogsのEMFを使うため、`monitoring` Interface Endpointは作成しない。今回の低コスト検証プロファイルではInterface Endpointを1AZに限定する。Internal ALBは異なる2AZのsubnetを要求するためALBだけは2AZだが、cross-zone routing先となるtargetは選択AZに1つだけで、選択AZ障害時はサービスが停止する。HA構成ではECS task、Endpointも2AZ以上へ拡張する。
+各VPCは2 AZのprivate app subnetとDB subnetを持つ。ECS serviceとLambda①〜⑤は選択した1 AZのprivate subnetだけを使い、Lambda⑥は同じAZのisolated subnetを使う。各ECS serviceは1 taskで稼働する。ALB subnetは各AZで`/27`以上かつ8個以上の空きIPを確保し、RDS DB subnet groupは2AZ以上にする。NAT Gatewayは第一案では使わず、各VPCにECR API/DKR Interface Endpoint、S3 Gateway Endpoint、CloudWatch Logs、Secrets Managerを置く。CommonにはさらにSQS、AppConfigData、Lambda control plane、execute-api Interface EndpointとDynamoDB Gateway Endpointを置く。AppConfig Data Plane clientだけが使うため、AppConfig control-plane Interface Endpointは作らない。Lambda②/⑤が`UpdateEventSourceMapping`やDLQ guardを実行する制御プレーン経路はLambda Interface Endpointを使用し、インターネット経路へフォールバックしない。Interface Endpointは`privateDnsEnabled=true`を明示し、各サービスの標準プライベート名をVPC内で解決する。カスタムメトリクスは`cloudwatch:PutMetricData`ではなくCloudWatch LogsのEMFを使うため、`monitoring` Interface Endpointは作成しない。今回の低コスト検証プロファイルではInterface Endpointを1AZに限定する。Internal ALBは異なる2AZのsubnetを要求するためALBだけは2AZだが、cross-zone routing先となるtargetは選択AZに1つだけで、選択AZ障害時はサービスが停止する。HA構成ではECS task、Endpointも2AZ以上へ拡張する。
 
 
 VPC Peeringは非推移である。Common→Prod、Common→UATのルートだけを作り、Prod→UATのルートは作らない。CIDR重複はPeering作成前に検査する。
 
-Lambda⑥ Payload GuardはVPC外のREQUEST authorizerで、Private API GatewayからLambda service integrationを介して呼ぶ。関数間invokeにVPC内のENI/SG/routeは使わず、Lambda resource policyで対象REST API ARN/SourceArn/SourceAccountを限定する。実行Roleは指定Log Groupへの書込みだけで、Prod/UAT/Secret/SQS/DynamoDBへ通信する経路を持たない。
+Lambda⑥ Payload GuardはCommon VPCのisolated subnetに接続したREQUEST authorizerで、Private API GatewayからLambda service integrationを介して呼ぶ。Lambda⑥ SGはegressなしで作成し、CloudWatch Logs VPCE SGへのTCP 443だけを追加許可する。Logs VPCE SGはLambda⑥ SGからのTCP 443だけを追加許可する。subnet route tableにNAT/Internet Gateway/public routeは置かず、VPC local/peering routeが存在してもLambda⑥ SGのegressでProd/UAT/その他resourceへの接続を拒否する。Gateway/Lambda Invoke自体はLambda service経由であり、関数間invokeにVPC内のENI/SG/routeは使わない。Lambda resource policyで対象REST API ARN/SourceArn/SourceAccountを限定する。実行Roleは指定Log Groupへの書込みだけで、steady stateではEC2 ENI権限を持たない。VPC attach/update時だけAWS公式要件のENI actionを一時付与し、attach完了後に除去してから通常デプロイへ戻す。権限除去を確認できない場合はデプロイを完了扱いにしない。
+
+AWS LambdaはVPC未接続状態ではLambda管理VPCからpublic internetへ到達できるため、request headerを受け取るauthorizerをVPC外に置かない。[Lambda VPC接続](https://docs.aws.amazon.com/lambda/latest/dg/configuration-vpc.html)の後もInternet Gateway/NATがなければpublic internetへは到達せず、CloudWatch Logsへの送信はLogs Interface Endpoint経由に限定する。LambdaのVPC接続に必要なENI permissionsはattach後にexecution roleから除去できることがAWS公式手順に記載されている。
 
 ## 2. SG境界
 
@@ -39,6 +41,7 @@ Lambda⑥ Payload GuardはVPC外のREQUEST authorizerで、Private API Gateway�
 | Lambda② SG | SQS/Secrets/AppConfigData/Lambda/Logs VPCE SG | 443 | AWS APIアクセス。ESM制御を含む |
 | Lambda⑤ SG | SQS/Lambda/Logs VPCE SG | 443 | DLQ guard、ESM停止、状態確認、EMF logs |
 | Lambda⑤ SG | Common DynamoDB Gateway Endpoint prefix list | 443 | guard lock、sequence/failure state、lease sweepをEndpoint経由で参照/更新 |
+| Lambda⑥ SG | Common CloudWatch Logs VPCE SG | 443 | Payload Guardのsanitized JSON logだけ。SG egressの唯一の許可先 |
 | Lambda④ SG | Common DynamoDB Gateway Endpoint prefix list | 443 | replay対象台帳、GLOBAL/ROUTE53 gateをEndpoint経由で参照/更新 |
 | Prod ECS task SG | Prod ECR/Logs/Secrets VPCE SG | 443 | Image pull、PIIサニタイズ済みログ、DB/token verifier取得 |
 | UAT ECS task SG | UAT ECR/Logs/Secrets VPCE SG | 443 | Image pull、ログ、DB/token verifier取得 |
@@ -65,6 +68,7 @@ Outboundは次の対応表だけを許可し、他の宛先へのegressは作ら
 | Lambda③ | Common DynamoDB Gateway Endpoint prefix list | 443 | Primary復旧hold-down状態をroute tableでEndpoint経由に固定 |
 | Lambda⑤ | Common SQS/Lambda/CloudWatch Logs VPCE SG | 443 | DLQ source/failure queue、allowlist ESM制御、ログだけ |
 | Lambda⑤ | Common DynamoDB Gateway Endpoint prefix list | 443 | guard lock/lease sweepをroute tableでEndpoint経由に固定 |
+| Lambda⑥ | Common CloudWatch Logs VPCE SG | 443 | isolated subnet、Logs endpointだけ。NAT/public route/Prod/UAT/その他egressなし |
 | Prod ECS task | Prod RDS SG | 5432 | 同一環境DBのみ |
 | Prod ALB SG | Prod ECS task SG | 8080 | listener targetとhealth checkのegress。target health portと一致 |
 | Prod ECS task | Prod ECR API/ECR DKR/Logs/Secrets Manager VPCE SG | 443 | UAT/Common application endpointへ接続しない |

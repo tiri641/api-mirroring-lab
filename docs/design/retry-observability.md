@@ -22,7 +22,7 @@ HTTP結果不明はUATが処理済みの可能性があるため、論理リク�
 
 `MirrorFailureRecords.failureDeliveryState`を正本とし、`pending -> sent -> sourceAckReady`とする。`pending`はmasked envelope永続化済み、`sent`はfailure queueへのSendMessage成功応答と台帳保存済み、`sourceAckReady`は元SQS messageに成功応答を返せる状態であり、SQSから実削除されたことを意味しない。`failureRecordId`はopaque HMAC requestIdと同じ値で、failure queueの`MessageDeduplicationId`と台帳keyに使う。再受信時は`pending`なら同じIDで再送、`sent`なら再送せず`sourceAckReady`へ進み、`sourceAckReady`なら元messageを成功ACKする。元masked envelopeは332 KiB以下、failure metadataは8 KiB以下、SQS failure message body+全属性は340 KiB以下、DynamoDB全attribute itemは350 KiB以下に制限する（DynamoDB上限400 KB）。送信後・台帳更新前のcrashではfailure queueの重複messageがあり得るため、manual replayは`failureRecordId`の条件付きclaimと永続counterで制御する。SQS FIFOの5分dedup期間はexactly-once保証ではない。
 
-順序保証routeではfailure確定前にGroupを条件付きblockする。`MirrorFailureRecords.manualReplayAttemptsConsumed`は0〜3、`MirrorGroupBlocks.manualReplayRoundsConsumed`も0〜3を永続保持する。Lambda④はHTTP送信前にfailure recordの`manualReplayAttemptsConsumed < 3`とfailureRecordId、sequence、READY状態、処理lease不在を条件に1枠を原子的に消費する。operatorは各Group再開前に`manualReplayRoundsConsumed < 3`を条件とする予約を行う。予約後にcrash、timeout、応答不明となっても枠を返さず、attemptIdを変えても各上限を迂回できない。4回目はHTTP送信・Group解除より前に拒否する。failure recordの保存、failure queue送信、`sourceAckReady`のいずれかが失敗/不明ならsource messageをACKしない。DLQ guardも`BLOCKED_RECORDED`と`sourceAckReady`を確認するまでDLQ sourceをACKしない。
+順序保証routeではfailure確定前にGroupを条件付きblockする。`MirrorFailureRecords.manualReplayAttemptsConsumed`は0〜3、`MirrorGroupBlocks.manualReplayRoundsConsumed`も0〜3を永続保持する。Lambda④はHTTP送信前にfailure recordの`manualReplayAttemptsConsumed < 3`とfailureRecordId、sequence、READY状態、処理lease不在を条件に1枠を原子的に消費する。operatorは各Group再開直前に`manualReplayRoundsConsumed < 3`を条件に同じGroup keyへ`ADD counter=1`し、actor/attemptId/changeIdを同じUpdateItemで記録する。異なるfailure recordの手動再送でもGroup counterは共有し、予約後crash/timeout/結果不明で枠を戻さない。attemptIdを変えても各上限を迂回できない。4回目はHTTP送信・Group解除より前に拒否する。failure recordの保存、failure queue送信、`sourceAckReady`のいずれかが失敗/不明ならsource messageをACKしない。DLQ guardも`BLOCKED_RECORDED`と`sourceAckReady`を確認するまでDLQ sourceをACKしない。
 
 ## 2. SQS・Lambda Event Source Mapping
 
@@ -43,11 +43,13 @@ Queue retentionの80%（11.2日）をWarning、90%（12.6日）またはqueue固
 
 ## 3. ログ・Correlation ID
 
-JSON fields: `timestamp`, `level`, `correlationId`, `requestId`, `stage`, `environment`, `method`, `routeTemplate`, `statusCode`, `durationMs`, `retryCount`, `sqsReceiveCount`, `errorType`, `maskingPolicyVersion`, `ingressPath`。
+JSON fields: `timestamp`, `level`, `correlationId`, `requestId`, `stage`, `environment`, `method`, `routeTemplate`, `statusCode`, `durationMs`, `prodHttpDurationMs`, `sqsEnqueueDurationMs`, `retryCount`, `sqsReceiveCount`, `errorType`, `maskingPolicyVersion`, `ingressPath`。
 
 Service Aは各論理操作で必須UUID v4 `X-Request-ID`を生成し、HTTP retryで再利用する。これをCorrelation IDとしてRelay/Prod Service B/UAT処理のログに渡す。Prod Service Bは60秒HMAC `X-Relay-Assertion`が有効なら`ingressPath=relay`、headerがなければ`direct`と記録し、Failover時もCorrelation IDで追跡できる。UAT Lambda②は同じCorrelation IDを保持する。`requestId`はDynamoDB/failure record向けopaque HMAC値として別に保持する。
 
 出力禁止: 生body/response、Authorization、Cookie、DB password、HMAC key/hash、PIIを含むURL/ID、`X-Relay-Assertion`全文。Assertionは検証結果と`ingressPath`だけを記録する。Correlation IDをCloudWatch metric dimensionに使わない。保持7日（lab）/30日（運用想定）。
+
+Performance attributionでは`performance.now()`相当のmonotonic clockで、`prodHttpDurationMs`をProd HTTP call直前からbounded response body読取完了まで、`sqsEnqueueDurationMs`をSQS `SendMessage` call直前から成功/失敗応答まで計測する。maskingやhandler totalとは別fieldにし、Prod response待ちとSQS enqueue待ちの重複/並行時間を加算しない。1 request 1 sanitized log eventへCorrelation IDと両durationを記録する。k6は各requestのCorrelation ID、client duration、runId、UTC run intervalを証跡へ記録する。Logs Insightsでrun intervalの個別duration distributionを取得し、verification scriptがCorrelation IDでk6 sampleと照合してp50/p95/p99を計算する。CloudWatch metric dimensionにはCorrelation IDもrequestIdも含めない。
 
 ## 4. メトリクス・アラーム
 
