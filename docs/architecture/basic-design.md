@@ -11,7 +11,7 @@
 - Interface Endpointは1AZ配置とし、AZ障害時のAWS API到達性は保証しない。
 - RDS Multi-AZ、Endpointの2AZ冗長化、Private CA、NAT Gatewayは今回の検証プロファイルに含めない。
 
-この構成はsingle-AZの検証用最小構成であり、ALB以外の処理層は1 AZ、ECSは各service 1 taskのため、可用性要件AV-001を満たす本番構成ではない。TC-002ではhealth-check control pathを保ったRelay Lambda/API統合のservice-level failureに限りRTOを記録し、復旧判定には認証済みの保護されたuser GETを使う。AZ全停止を含むHA達成判定は独立したHA profileで行い、この構成の測定結果には`profile=lab-constrained`と障害範囲を付ける。
+この構成はsingle-AZの検証用最小構成であり、ALB以外の処理層は1 AZ、ECSは各service 1 taskのため、可用性要件AV-001を満たす本番構成ではない。TC-002ではhealth-check control pathを保ったRelay Lambda/API統合のservice-level failureに限りRTOを記録し、復旧判定には認証済みの保護されたuser GETを使う。5分の安定hold-downはRelay復帰後の自動failbackにだけ適用し、Secondaryへ切り替えるRTOには含めない。AZ全停止を含むHA達成判定は独立したHA profileで行い、この構成の測定結果には`profile=lab-constrained`と障害範囲を付ける。
 
 ## 1. 推奨構成
 
@@ -42,11 +42,11 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 | SQS FIFO | UATバッファ、MessageGroup単位の順序、DLQ | UAT障害時も本番から隔離 |
 | Lambda② | UAT認証付与、HTTP分類/再試行、failure queue、メトリクス | 永久失敗を隔離。重複はDBで吸収 |
 | Lambda④ | 承認済みのfailure recordだけを同期replayし、UAT結果を台帳へ記録 | Lambda②/⑤と実行Roleを分離し、SQS受信/送信/削除やESM操作を許可しない |
-| Lambda③ | Primary/Secondary個別TLS probeとhealth metric発行 | probe/control-path障害時は両metric欠測でSecondary選択を保証できない。SQS/DynamoDB/ESM操作や業務Secretを持たない |
+| Lambda③ | Primary/Secondary個別TLS probe、DynamoDB route-controlによる5分復帰hold-down、health metric発行 | probe/control-path/route-control障害時はPrimaryをUnhealthyに保つ。health-checker全体停止時にSecondary選択は保証できない。業務SQS/ESM操作や業務Secretを持たない |
 | Lambda⑤ | DLQ guard、stale lease sweep、main ESM停止、failure recordの永続化 | 共有DynamoDB lockで直列化し、DLQ itemのACK前にsourceAckReadyを確認。UAT/Prod APIへ直接接続しない |
 | Health-check failure queue | Scheduler delivery、Lambda③ probe、Lambda⑤ scheduled sweepの失敗eventを受けるStandard queue | 1件以上でCritical通知。自動DNS切替の代わりとは扱わない |
-| EventBridge Scheduler | 1分ごとにLambda③ probeとLambda⑤ stale lease sweepを起動。delivery retryなし、event age 60秒 | failure queueとheartbeat alarmで起動/実行失敗を可視化 |
-| MirrorCircuitState | route単位のSQS enqueue circuit breakerと、キャッシュなしで読むGlobal PII emergency latchをDynamoDBで共有 | 状態ストア取得/更新失敗はfail-closedでSQS登録を止め、Prod応答を継続 |
+| EventBridge Scheduler | 1分ごとにLambda③ probeとLambda⑤ stale lease sweepを起動。payloadへ`<aws.scheduler.scheduled-time>`を渡し、FlexibleTimeWindow OFF、delivery retryなし、event age 60秒 | Lambda async ageとの合算でscheduled eventのstale cutoffは150秒。failure queueとheartbeat alarmで起動/実行失敗を可視化 |
+| MirrorCircuitState | route単位のSQS enqueue circuit breaker、キャッシュなしで読むGlobal PII emergency latch、Route 53 Primaryの復帰hold-downをDynamoDBで管理 | Lambda①の状態ストア障害はSQS登録をfail-closedにしてProd応答を継続。Lambda③のroute-control障害はPrimary healthをUnhealthyに保ちCritical通知 |
 | MirrorFailureRecords | SQS送信失敗・DLQ guard時のマスキング済み再送envelope、HMAC requestId由来failureRecordId、failureDeliveryStateを14日保持 | raw PIIは保存せず、`sourceAckReady`とESM Disabledを確認してからsource/DLQを終端ACK |
 | Service B | 本番/UAT共通CRUD、認証、業務処理 | UAT障害はSQSへ滞留/隔離 |
 | RDS | 環境別に業務データとidempotencyを保持 | 共有禁止、公開禁止 |

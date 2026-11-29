@@ -21,7 +21,7 @@
 3. Route 53 Primaryを無効化し、Secondary Prod ALBへ切替え、名前解決と新規TCPで確認。
 4. Primary中継のLambda/API Gatewayを調査する。Service Aのコード変更は行わない。
 5. DNS/証明書/認証契約を壊さない。TTLと既存keep-alive接続を記録する。
-6. 復旧後、Primary probeが5分以上安定してから手動でfailbackし、Failover開始/終了時刻とミラー欠損期間を記録してから段階的にmirroringを再開。
+6. 復旧後、Lambda③がscheduled time/実測時刻の両方で300秒連続成功probeを確認するとRoute 53は自動failbackする。probe失敗、scheduled time gap 90秒超、実probe gap 150秒超、状態Store障害ではhold-downをリセットする。failover RTOとfailback安定化時間は別々に記録し、ミラー欠損期間を確認してから段階的にmirroringを再開する。Secondaryを維持する必要がある場合だけ、承認済み`dns-override` workflowを使う。
 
 ## GitHub Actions停止時
 

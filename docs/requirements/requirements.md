@@ -14,23 +14,23 @@
 | FR-004 | Lambda①は本番APIへ同期転送する | 3 | 本番レスポンスをサービスAへ返し、UAT応答を混入しない |
 | FR-005 | AppConfigでroute単位のミラーリングを制御する | 5 | 未登録/無効/取得・署名・schema・期限検証失敗はUAT転送なし。last-known-goodは実行に使わない |
 | FR-006 | SQS FIFOでUAT転送を非同期化する | 4 | 同一MessageGroup内の順序、異なるGroupの並列性、マスキング済みpayloadの512KiB制限を確認 |
-| FR-007 | Lambda②はUATへ転送し、失敗を分類する | 4 | 408/425/429/500/502/503/504/ネットワークtimeoutだけを再試行し、501/505を含むその他の4xx/5xxは永久失敗として隔離 |
+| FR-007 | Lambda②はUATへ転送し、失敗を分類する | 4 | 408/425/429/500/502/503/504/ネットワークtimeoutは同じIdempotency-Key/bodyで最大4回試行する。処理後の応答喪失も同じkeyで再試行し、枯渇後は隔離して手動照会する。501/505を含むその他の4xx/5xxは再試行せず隔離 |
 | FR-008 | DLQ/failure queueから手動再送できる | 4/5 | 再送権限・監査・冪等性を確認 |
 | FR-009 | Lambda③がPrimary/Secondaryを個別監視する | 6 | 中継障害と本番障害を区別できる |
 | FR-010 | Route 53 Private Hosted ZoneでFailoverする | 6 | 同一DNS名のPrimary/Secondaryを切替え、RTOを実測 |
 | FR-011 | 構造化ログ・CloudWatch/SNS/Dashboardを提供する | 5 | Correlation IDで処理経路を追跡 |
 | FR-012 | Fault Injectionをハンズオン専用にする | 8 | 本番とは別の検証AWSアカウントのみで実行し、本番ARNへの操作はSCP/IAMで拒否。非認証・期限切れ起動不可 |
-| FR-013 | ミラー対象payloadのサイズを制限する | 3/4 | マスキング後のUTF-8 JSON本文とMessageAttributes合計が512KiB以下だけをSQSへ登録し、超過時は本番応答を優先して隔離 |
+| FR-013 | ミラー対象payloadのサイズを制限する | 3/4 | マスキング後のUTF-8 JSON本文とMessageAttributes合計が512KiB以下だけをSQSへ登録する。超過時はSQSへ送らず、Prod応答をそのまま返してサイズ超過をサニタイズ済み記録へ残す |
 
 ## 3. 非機能要件
 
 | ID | 要件 | 設計上の扱い |
 |---|---|---|
-| AV-001 | 中継障害RTO目標1分、最大5分 | single-compute-AZ labではCloudWatch metric health checkをRoute 53 Failover recordに結び、Lambda③のTLS検証付きPrimary/Secondary probeでRelay service-level failureを自動切替する。health-checker/Common VPC/VPCEの障害時は両metric欠測となり自動切替を保証しない。1分Scheduler/metric反映/DNS cacheを含むRTOを実測し、1分達成は保証しない |
+| AV-001 | 中継障害RTO目標1分、最大5分 | single-compute-AZ labではCloudWatch metric health checkをRoute 53 Failover recordに結び、Lambda③のTLS検証付きPrimary/Secondary probeでRelay integration failureを自動切替する。Primaryへの自動failbackは連続5分成功probe後だけ許可する。このhold-downはfailbackに適用しfailover RTOに含めない。health-checker/Common VPC/VPCE障害時は両metric欠測となり自動切替を保証しない。failover RTOは1分Scheduler/metric反映/DNS cacheを含めて実測し、1分達成は保証しない |
 | AV-002 | 欠損原因をCorrelation ID単位で識別 | 永続台帳は作らず、`prodAccepted`/`sqsSent`/UATDB/DLQのイベント集合で突合。Outbox対象外のためミラーRPOはベストエフォート |
 | AV-003 | UAT障害を本番へ波及させない | SQS、Lambda②Reserved/MaximumConcurrency、短い同期待ち時間 |
 | AV-004 | UAT重複を業務効果1回にする | 変更系ミラー対象はIdempotency-Key必須。UAT DBのUNIQUE制約と同一トランザクション。FIFOだけに依存しない |
-| AV-005 | transientのみ最大3 retry | 408/425/429/500/502/503/504/timeoutをtransientとし、Lambda②内のHTTP試行を初回含む最大4回、overall deadline 27秒。予期しないhandler errorだけSQS受信を最大2回まで保護再受信するが、guardがESMを停止し、業務HTTP試行を増やさない。SQS receive countとHTTP試行回数を分離記録 |
+| AV-005 | transientのみ最大3 retry | 408/425/429/500/502/503/504/timeoutをtransientとし、同じIdempotency-Key/bodyによるLambda②内HTTP試行を初回含む最大4回、overall deadline 27秒。HTTP結果不明もこの上限内で再試行し、枯渇後は隔離して手動照会する。Main queueのunexpected handler errorは`maxReceiveCount=5`（初回を含む5配信後DLQ）で保護する。SQS receive countとHTTP試行回数を分離記録 |
 | PF-001 | 本番p95増加目標300ms以内 | ベースラインをPhase 1で計測し、同期本番転送とSQS登録待ちの寄与を別計測 |
 | PF-002 | UAT連携p95 5秒以内 | Lambda①受信時刻からUAT受信/完了までをCorrelation IDで測定 |
 | PF-003 | 同一リソース順序維持 | `MessageGroupId=resourceKey`とProd成功ETagの単調増加versionを使う。UATは署名済みsequence/versionをDB transactionで検証する。Service Aはミラー専用sequenceを送らない。順序契約のないrouteは対象外とする |
@@ -84,4 +84,4 @@
 |---|---|---|
 | MG-001 | 計画停止時間0分の移行・切り戻し | DNS切替、既存接続、認証、ミラー停止期間、復旧を記録 |
 | CT-001 | Service Aのコード固定後の変更禁止 | freeze hashとCI差分検知が一致 |
-| QA-001 | HTTPだけでなくUAT業務結果を検証 | CRUD、DB、transaction、冪等性、順序、side effectなしを確認 |
+| QA-001 | HTTPだけでなくUAT業務結果を検証 | CRUD、DB transactionはTC-023、同一resource順序はTC-007、冪等性はTC-008、side effectなしはTC-023で個別検証する。API契約はTC-025で確認 |

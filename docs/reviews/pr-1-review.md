@@ -1,6 +1,6 @@
 # PR #1 レビュー記録
 
-> この文書の「初回」「二次」所見とその対応は履歴である。現在の設計と異なる記述（Private Endpoint Health Check方式、費用のplaceholder等）は当時の記録であり、現行仕様の根拠にはしない。最終同一差分レビューを文書末尾に追加し、現行diffと分けて扱う。
+> この文書の「初回」「二次」所見とその対応は各レビュー対象SHA時点の履歴である。現在の設計と異なる記述（Private Endpoint Health Check方式、`maxReceiveCount=2`、旧費用placeholder/換算値等）は当時の記録であり、現行仕様の根拠にはしない。最終同一差分レビューを文書末尾に追加し、現行diffと分けて扱う。
 
 ## 対象
 
@@ -51,7 +51,7 @@ Architect、Security、SRE、Cost、Code/QAを独立コンテキストで再起�
 - UAT buffer-onlyと完全停止をflag/ESMの状態として分離し、手動再送のdeduplication IDとGroup保留を固定した。
 - OIDCのUAT/Production `sub`、Action SHA固定、`iam:PassRole`/`PassedToService`/digest制約を追加した。
 - Fault Injectionを専用検証アカウントへ限定し、同一アカウントlab Role方式を除外した。
-- 受入テストTC-029/030、TC-028のPhase 9ゲート、トレーサビリティ、旧コスト試算を追加した。55,500〜58,200円という旧計画値は後続の構成・費用再計算で撤回済み。現行値は[コスト見積](../cost/estimate.md)の約54,050〜57,160円/月（未価格化費用を含まない計画値）を参照する。
+- 二次レビュー時点で受入テストTC-029/030、TC-028のPhase 9ゲート、トレーサビリティ、当時のコスト試算を更新した。その時点の暫定試算は後続のPrivateLink処理費・LCU整理で置き換わっている。現在の費用前提と未解消差分は[コスト見積](../cost/estimate.md)を参照する。
 
 二次レビュー時点の指摘は、設計修正後に同じ5役で再確認する。AWS実環境、CDK、テスト、RTO、最新価格はPhase 1以降の実測対象であり、未実施を成功扱いにしない。
 

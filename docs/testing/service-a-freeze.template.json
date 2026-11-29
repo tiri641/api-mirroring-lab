@@ -1,7 +1,10 @@
 {
   "status": "phase-1-template",
   "serviceRoot": "apps/service-a",
-  "apiContractPath": "docs/api/service-b-contract.md",
+  "apiContractPaths": [
+    "docs/api/service-b-contract.md",
+    "docs/api/service-b-v1.openapi.yaml"
+  ],
   "apiContractDigest": null,
   "allowedRuntimeConfigPaths": [
     "SERVICE_B_BASE_URL",
@@ -10,5 +13,5 @@
   "freezeCommit": null,
   "files": [],
   "generatedAt": null,
-  "note": "Phase 1でService Aの直接連携とAPI契約を確認した後に生成する。freezeCommit/filesはコード変更禁止CI、apiContractDigestはService Aのリクエスト/レスポンス契約変更検知に使う。"
+  "note": "Phase 1でService Aの直接連携とAPI契約を確認した後に生成する。freezeCommit/filesはコード変更禁止CIに使う。apiContractDigestはapiContractPathsを辞書順に並べ、各path UTF-8、NUL、raw file bytes、NULを連結した値のSHA-256とし、Markdown/OpenAPI両方の契約変更を検知する。"
 }

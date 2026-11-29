@@ -35,7 +35,7 @@
 
 ## 4. 認証順序
 
-Lambda①はマスキング・SQS登録より前に、本番Bearerの存在、形式、256-bit以上のランダム値に由来するdigestとのconstant-time比較を行う。Lambda①が持つのはBearerとして再利用できないSHA-256 verifier digestであり、実BearerはService AだけがSecrets Managerから取得する。失敗時は401/403を返し、本番転送・SQS登録・UAT転送を行わない。成功後はAuthorization headerを変更せず本番へ転送し、Prod Service Bも同じdigestで再検証する。Prodの401/403を受けた場合もUATへ送らない。認証済み業務エラーをミラー対象にする場合も、Prod応答のstatus判定後にのみSQS登録する。
+Lambda①はマスキング・SQS登録より前に、本番Bearerの存在、形式、256-bit以上のランダム値に由来するdigestとのconstant-time比較を行う。Lambda①が持つのはBearerとして再利用できないSHA-256 verifier digestであり、実BearerはService AだけがSecrets Managerから取得する。失敗時は401/403を返し、本番転送・SQS登録・UAT転送を行わない。成功後はAuthorization headerを変更せず本番へ転送し、Prod Service Bも同じdigestで再検証する。Prodの401/403を受けた場合もUATへ送らない。ミラー対象はProdが有効ETagを伴う2xxを返した変更系routeに限り、業務エラーをSQSへ登録しない。
 
 この検証はハンズオンの暫定Bearer方式である。実運用でJWT/JWKSやmTLSなどに変更する場合はLambda①のauth adapterと契約テストを変更する必要があり、AppConfigだけでは切替できない。
 

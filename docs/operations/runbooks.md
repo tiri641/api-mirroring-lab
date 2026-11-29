@@ -28,9 +28,9 @@
 
 ## フェイルバック
 
-- Primaryのprobeが5分以上安定し、Lambda/API Gateway/Prod ALBのhealth、5xx、latencyを確認する。Failover開始/終了時刻、ミラー停止期間、`prodAccepted - sqsSent`差分を記録する。
-- 初期運用は手動承認でfailback。自動failbackはhold-down状態を設計してから。
-- DNS回答、TLS、auth、正常CRUDを確認してからmirroringを再開。
+- Lambda③はDynamoDB route-control状態を使い、scheduled timeと実probe時刻の両方で連続成功が300秒に達した後だけ`RelayPrimaryProbe=1`を発行する。probe失敗、scheduled time gap 90秒超、実probe gap 150秒超、または状態読み書き障害でhold-downをリセットし、metricをUnhealthyに保つ。Route 53のPrimary選択はこのmetric回復後に自動で戻る。運用者はDNS回答、Health Check、CloudWatch metric/Alarm、API Gateway/Lambda/Prod ALBのhealth・5xx・latencyを確認し、切替時刻、ミラー停止期間、`prodAccepted - sqsSent`差分を記録する。
+- hold-down中にSecondaryを維持する必要がある場合は、二者承認付き`dns-override` workflowで固定CDK outputのProd ALB Simple Aliasへ切り替え、解除時にIaCのFailover Alias pairへ戻す。任意targetを受け付けない。
+- 自動failback後に新規TCPでRelay経路のTLS/Bearerと非破壊APIを確認する。ミラー再開は別手順として、queue age、DLQ、UAT health、AppConfig、順序台帳を確認してから行う。
 - failback後は同一Correlation ID/requestIdの二重処理がないこと、Secondaryへの新規流入が止まりPrimaryへ戻ったこと、SQS送信差分とUAT結果を確認する。
 
 ## DLQ/Failure Queue再送

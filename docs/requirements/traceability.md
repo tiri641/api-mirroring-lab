@@ -35,7 +35,7 @@ Phase 0時点の各要件を個別の受入テストへ対応付ける。グル�
 | CO-001 | [コスト見積](../cost/estimate.md)、[ADR-008](../adr/008-lab-cost-profile.md) | TC-022 |
 | MG-001 | [移行手順](../operations/migration.md)、[Runbook](../operations/runbooks.md) | TC-021 |
 | CT-001 | [移行手順](../operations/migration.md)、[Service A freeze](../testing/service-a-freeze.template.json) | TC-001, TC-024, TC-026 |
-| QA-001 | [Service B契約](../api/service-b-contract.md)、[DB設計](../design/database.md)、[テスト戦略](../testing/test-strategy.md) | TC-023, TC-025 |
+| QA-001 | [Service B契約](../api/service-b-contract.md)、[DB設計](../design/database.md)、[テスト戦略](../testing/test-strategy.md) | TC-007, TC-008, TC-023, TC-025 |
 
 ## トレーサビリティ検査条件
 

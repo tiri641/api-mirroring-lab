@@ -12,11 +12,11 @@
 | 409（同一Idempotency-Keyで異なるrequest hash） | なし | 1 | failure queueへ隔離後ACK、Groupをblock | `idempotencyConflict` |
 | その他4xx/5xx（501/505含む） | なし | 1 | failure queueへ隔離後ACK | `unsupportedHttp` |
 | TLS/hostname/schema/config failure | なし | 1 | failure queueへ隔離後ACK | `securityOrConfig` |
-| DNS/接続断/HTTP結果不明 | あり | 4 | unknownとしてfailure queueへ隔離後ACK、業務結果の手動確認 | `unknown` |
+| DNS/接続断/HTTP結果不明 | あり。同じIdempotency-Key/bodyで最大4 HTTP試行 | 4 | 同一keyの再試行で成功/`Idempotency-Replayed`を確認。4試行後も不明ならunknownとしてfailure queueへ隔離後ACKし、業務結果を手動確認 | `unknown` |
 
 5xxは500/502/503/504だけを再試行する。HTTP retryはLambda②内だけで行い、AWS SDK retryは`maxAttempts=1`、SQS redeliveryはHTTP試行数へ加算しない。HTTP attempt、SQS `ApproximateReceiveCount`、manual replay attemptは独立して記録する。指数backoff例は100/200/400msにjitterを加え、backoff上限は1秒とする。UAT connect timeout 1秒、read timeout 5秒、Lambda② overall deadline 27秒、failure queue send timeout 1秒、Lambda② timeout 30秒。残りdeadlineでHTTP試行とfailure record送信が完了しない場合は新しいHTTP試行を始めない。
 
-UnknownはUATが処理済みの可能性がある。送信結果不明を自動で業務再試行せず、同じIdempotency-Keyで結果照会/手動再送する。`Idempotency-Replayed: true`と期待versionが一致した場合だけ完了として回復する。
+HTTP結果不明はUATが処理済みの可能性があるため、初回から最大4 HTTP試行までは**同じIdempotency-Keyと同じcanonical body**で再試行する。UATはidempotency recordと業務更新を同一DB transactionで確定するため、既処理なら同じstatus/ETagの`Idempotency-Replayed: true`を返し、未処理なら一度だけ処理する。4試行後も結果不明なら自動試行を終了し、failure queueへ隔離してUAT業務結果/versionとidempotency rowを手動照会する。手動再送も同じIdempotency-Keyを使い、別keyを発行しない。DB transaction commit自体の結果がService B内部で不明な場合は、Service B側でidempotency rowと業務データを照合し、業務更新を独立に再実行しない。
 
 ### Failure record状態
 
@@ -27,9 +27,10 @@ UnknownはUATが処理済みの可能性がある。送信結果不明を自動�
 ## 2. SQS・Lambda Event Source Mapping
 
 - Main/failure/DLQはFIFO、content-based deduplication無効、batch size 1。Mainの`MessageDeduplicationId`はHMAC済みIdempotency-Key、`MessageGroupId`はHMAC済みresource key。手動再送は新しいopaque deduplication IDを使うが、業務Idempotency-Keyは変えない。
-- Main queueのVisibility timeoutは180秒（Lambda② timeout 30秒の6倍）、message retention 14日、redrive `maxReceiveCount=5`。これはHTTP試行回数とは別のLambda/SQS配信保護であり、SQS receive countをHTTP試行数へ加算しない。AWSのSQS/Lambda推奨に合わせredrive上限は5以上とする。
+- Main queueのVisibility timeoutは180秒（Lambda② timeout 30秒の6倍）、message retention 14日、redrive `maxReceiveCount=5`（初回を含む最大5回の受信後にDLQへ移動）とする。これはHTTP試行回数とは別のLambda/SQS handler配信保護であり、SQS receive countをHTTP試行数へ加算しない。unexpected handler errorは5回のMain配信でDLQへ移し、Lambda⑤ guardが隔離する。HTTP結果不明の再試行は同じIdempotency-Key/bodyで、1回のLambda② handler実行あたり最大4 HTTP試行。
 - Lambda② timeout 30秒、Event Source Mapping `MaximumConcurrency=2`、ReservedConcurrency=2、UAT ECS 1 task、DB pool上限2。これは同時実行数制限であり厳密RPS制限ではない。異なるresource groupだけを並列処理する。
-- Lambda③はhealth probe専用。timeout 20秒、ReservedConcurrency=2、1分SchedulerからPrimary/Secondaryを並行probeする。Scheduler delivery retryは0、最大event ageは60秒。Lambda非同期設定は`MaximumRetryAttempts=0`、`MaximumEventAgeInSeconds=60`、OnFailure destinationをhealth-checker failure Standard queueへ設定する。AWS Lambdaはthrottle/system error時に`MaximumRetryAttempts=0`でもevent ageまで再試行するため、handlerは発行から45秒を超えたeventをstaleとして成功終了しhealth metricを出さない。failure destination/`AsyncEventAge`/`AsyncEventsDropped`を監視する。
+- Lambda③はhealth probe専用。timeout 20秒、ReservedConcurrency=2、1分SchedulerからPrimary/Secondaryを並行probeする。Scheduler delivery retryは0、最大event ageは60秒。Scheduler payloadの`scheduledTime`は`<aws.scheduler.scheduled-time>` context attributeを使って設定し、FlexibleTimeWindowはOFFとする。Lambda非同期設定は`MaximumRetryAttempts=0`、`MaximumEventAgeInSeconds=60`、OnFailure destinationをhealth-checker failure Standard queueへ設定する。Schedulerの配信精度60秒とLambda async queueの最大event age60秒に30秒の余裕を加え、handlerは現在時刻から`scheduledTime`が150秒を超えたeventをstaleとして成功終了しhealth metricを出さない。failure destination/`AsyncEventAge`/`AsyncEventsDropped`を監視する。
+- Lambda③は`MirrorCircuitState(PK=ROUTE53, SK=PRIMARY_RECOVERY)`でRelay Primaryの安定状態を永続化する。Primary probe失敗またはDynamoDB状態取得/更新失敗は安定期間を破棄してmetricを0にする。`scheduledTime`はDynamoDB条件付き更新で単調増加させ、重複/順不同eventをmetric発行前に無視する。新しい`scheduledTime`が前回から90秒を超えて飛んだ場合、または実際の成功probe間隔が150秒を超えた場合は安定期間をリセットし、そのeventの成功probeから再開する。hold-downの起点はscheduled timeと実際のprobe成功時刻の両方を保存し、両方で300秒以上が経過し、成功probeの間隔が途切れていない場合だけmetricを1へ戻す。新規導入時は最初の成功probeから安定期間を開始する。metric欠測時のhealth checkはUnhealthyとする。5分はfailbackの安定化時間であり、Secondaryへ切り替えるfailover RTOには含めない。
 - DLQ guardとstale processing lease sweepはLambda⑤へ分離する。Lambda⑤ timeout 90秒、ReservedConcurrency=4、DLQ ESM `MaximumConcurrency=2`。SQS source visibility timeoutは最低540秒（Lambda timeoutの6倍）、retentionは14日。AWSのSQS ScalingConfigでMaximumConcurrencyの最小値は2。Lambda⑤は1分Schedulerのsweep最大2実行とDLQ ESM最大2実行を合わせた最大4枠を確保する。
 - Lambda⑤はDynamoDB `MirrorCircuitState(PK=DLQ_GUARD, SK=LOCK)`の条件付きleaseを所有し、owner UUID、単調増加fencing token、120秒lease expiryでDLQ guardとlease sweepのcritical sectionを直列化する。lockがbusy/不明ならDLQ itemはfailedとして返しACKしない。sweepだけは次周期に再試行するためskipを成功終了として記録する。Lambda⑤の90秒上限に対しleaseは120秒、SQS visibilityは540秒とし、crash/retry時も重複guardを二重実行しない。最大同時実行数2は厳密single-flightを保証しないため、DynamoDB lockが必須。
 - DLQ guardは最初にmain ESMをdisableし、`GetEventSourceMapping`でDisabledを確認する。続いてLambda②実行とGroup processing leaseが終了するまでquiesceし、その後DynamoDBの強整合状態を判定する。`ENQUEUED/PROCESSING`は`BLOCKING -> BLOCKED_RECORDED`へ進める。すでに`COMPLETE`ならUATを再呼出しせず完了versionを保持してGroupをblocked隔離する。矛盾状態、台帳読取失敗、quiesce失敗ではsourceをACKしない。masked failure recordを保存し、failure queue送信と`sourceAckReady`を確認した場合だけDLQ messageを終端ACKする。
@@ -54,6 +55,7 @@ Namespace `ApiMirroring`。Dimensionは`Environment`, `Route`, `QueueName`, `Err
 | Signal | 初期条件 | 評価 | TreatMissingData | 重要度/動作 |
 |---|---|---|---|---|
 | `RelayPrimaryProbe` / `ProdDirectProbe` | 1分ごと成功=1、失敗=0。Alarm threshold `<1` | 60秒、1/1 | breaching。Route 53 metric health check insufficient dataもUnhealthy | Primary/Secondary個別health、Route 53 Failover入力 |
+| Relay protected-route auth failure | Lambda①での401/403 response count | 5分窓に1件以上でWarning、5分窓に3件以上かつ20 request以上でCritical | notBreaching（event counter） | 認証異常として調査。`/readyz`は認証を検査しないため、auth失敗だけではRoute 53 health signalを切り替えない。TC-027でRelay/direct双方のvalid/invalid tokenを確認 |
 | PrimaryとSecondaryの両方不健康 | probe metricとALB target health | 1 datapoint | breaching | Critical。本番停止として扱いDNS切替だけで復旧としない |
 | Prod API 5xx/停止 | 5分継続、20 requests以上かつerror rate >5%、または認証付きprobe連続失敗 | 5分、3/2 | notBreaching。probe heartbeat欠測は別alarm | Critical。Route 53 health transitionと合わせる |
 | PII leak detector `PiiLeakDetected` | 1以上 | 1分、1/1 | notBreaching（event counter） | Critical。latch open、SNS即時、queue/UAT遮断 |
@@ -62,7 +64,7 @@ Namespace `ApiMirroring`。Dimensionは`Environment`, `Route`, `QueueName`, `Err
 | UAT completion latency p95 | 5分窓p95>5秒、SampleCount>=10 | 5分、3期間中2 | notBreaching。SampleCount不足はNoData | Warning |
 | Masking failure | 1以上 | 5分、1/1 | notBreaching | Warning。既知PII残存とは分離し、PII leakはCritical |
 | Lambda throttles / AppConfig invalid / ESM desired-state mismatch | 2連続probeまたは5分の継続条件 | 原則1分2/2 | notBreaching。Scheduler heartbeat欠測はbreaching | Warning、UAT ESM停止不成立はCritical |
-| Scheduler/Lambda③ probe heartbeat | 2分間dataなし、またはhealth-checker failure queue 1件以上 | 1分、2/2 heartbeat欠測 / queue 1件 | breaching（queue countは1/1） | Critical。Route 53自動切替は保証せず、health path復旧Runbookへ |
+| Scheduler/Lambda③ probe heartbeat | 2分間dataなし、またはhealth-checker failure queue 1件以上 | 1分、2/2 heartbeat欠測 / queue 1件 | breaching（queue countは1/1） | Critical。両health checkがUnhealthyの場合のdirect切替は保証せず、health path復旧Runbookへ |
 | intentional mirroring stop | AppConfig desired stateが明示停止 | 状態metric | notBreaching | Info。通常のp95/queue Warningだけ抑制しCriticalは抑制しない |
 
 Alarmのmissing-data条件は上表に従い個別指定する。エラーevent countやPII leak counterは欠測をエラーとして扱わない。Failover probeとscheduler heartbeatは欠測を不健全として扱う。queue ageはvisible-count alarmと組み合わせ、空queueの欠測を滞留と誤認しない。
