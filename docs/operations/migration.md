@@ -14,6 +14,8 @@
 10. SQS、Lambda②、UAT DBのCRUD/順序/冪等性を確認。
 11. 障害試験・failover/failback・コスト確認。
 
+Failover pathが開始した時点でUAT mirrorは安全側へ停止する。Lambda③が検出した場合はPrimary unhealthy metricより先にgateをOPENにする。health-checker自体が停止している場合はLambda①/②が`lastProbeAt`の150秒超過を検出してenqueue/forwardを止める。手動`dns-override` workflowはDNS recordを変更する前にgateをOPENへ条件更新する。DNS failback後も自動再開せず、最後の成功probe以降のProd mutationを`ingressPath`、Correlation ID、sequence/SQS/UAT outcomeで照合する。照合完了までqueueとUATを保全し、未転送や不明な変更があれば別途承認済み修復を行う。自動データ再同期・欠番skipは対象外であり、修復が終わらなければUAT mirrorを停止したままとする。
+
 ## 切り戻し
 
 1. UAT Event Source Mappingの停止を要求し、`Disabled`、Lambda② `ConcurrentExecutions=0`、in-flight=0を確認して処理を保全する。ESM状態は1秒間隔・最大30秒で確認する。要求後60秒以内のquiesceは保証せず、確認できなければUAT ALB拒否/token revokeを適用する。
@@ -21,7 +23,7 @@
 3. Route 53 Primaryを無効化し、Secondary Prod ALBへ切替え、名前解決と新規TCPで確認。
 4. Primary中継のLambda/API Gatewayを調査する。Service Aのコード変更は行わない。
 5. DNS/証明書/認証契約を壊さない。TTLと既存keep-alive接続を記録する。
-6. 復旧後、Lambda③がscheduled time/実測時刻の両方で300秒連続成功probeを確認するとRoute 53は自動failbackする。probe失敗、scheduled time gap 90秒超、実probe gap 150秒超、状態Store障害ではhold-downをリセットする。failover RTOとfailback安定化時間は別々に記録し、ミラー欠損期間を確認してから段階的にmirroringを再開する。Secondaryを維持する必要がある場合だけ、承認済み`dns-override` workflowを使う。
+6. 復旧後、Lambda③がscheduled time/実測時刻の両方で300秒連続成功probeを確認するとRoute 53は自動failbackする。probe失敗、scheduled time gap 90秒超、実probe gap 150秒超、状態Store障害ではhold-downをリセットする。failover RTOとfailback安定化時間は別々に記録する。gateは自動解除しない。最後の成功probe以降のProd mutationを`ingressPath`、Correlation ID、sequence/SQS/UAT outcomeで照合し、未転送変更なし、または別途承認済みUAT修復の完了を二者確認した後だけgateを閉じる。main FIFOのsequence/queueを確認してESMを再開し、段階的にmirroringを戻す。照合が不完全、後続順序が不明、または修復未完了ならqueueを保全してmirrorを停止したままとする。Secondaryを維持する必要がある場合だけ、承認済み`dns-override` workflowを使う。
 
 ## GitHub Actions停止時
 

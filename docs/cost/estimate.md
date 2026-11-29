@@ -59,9 +59,10 @@ ALBは基本時間とLCUを分けている。ALBは時間とLCUで課金され�
 | Route 53 Private Hosted Zone | 1 zone × $0.50/month | $0.50 | AWS掲載単価。health check課金は構成をPrice Listで確認 |
 | API Gateway REST | 10,000 requests × $3.50/millionの計算例 | $0.035 | 掲載例。東京単価・PrivateLinkは別確認 |
 | PrivateLink data processing | 20 GiB × 約$0.01/GBの計画値 | 約$0.20 | 転送方向・対象endpoint・東京単価をPrice Listで確認 |
+| Route 53 Resolver DNS Firewall | 3 VPCで月300万query × $0.60/million、3 allowlist × 20 domain × $0.0005/domain-month | 約$1.83 | Standard ruleのみ。query数は未実測。blocked-query CloudWatch Logs費は別途未価格化 |
 | その他API/使用量 | Lambda①〜⑤、SQS（mirror/DLQ/failure/health-checker queues）、AppConfig、DynamoDB、SNS、Scheduler、CloudWatch Logs/Insights、RDS storage/backup、ECR、S3、転送、dashboard | 未価格化 | Tokyo現行単価・保持量が未確定。上記小計に含めない |
 
-掲載している計画単価を使った上記4つの月額保持費の算術小計（Secrets、metrics、alarms、Hosted Zone）は$17.20。API Gateway例と20GiB PrivateLink data processingを加えた既知項目の算術小計は約$17.435だが、**総額ではない**。custom metricsは発行時間に応じた按分課金、Secrets/alarms/zoneはリソースを残す期間に応じた課金となる。CloudWatchの無料枠・新規アカウントcreditは計算から除外し、利用できる場合の値引きとして扱う（[CloudWatch料金](https://aws.amazon.com/cloudwatch/pricing/)、[Secrets Manager料金](https://aws.amazon.com/secrets-manager/pricing/)、[Route 53料金](https://aws.amazon.com/route53/pricing/)、[API Gateway料金](https://aws.amazon.com/api-gateway/pricing/)）。
+掲載している計画単価を使ったSecrets/metrics/alarms/Hosted Zoneの算術小計は$17.20。API Gateway例、20GiB PrivateLink data processing、DNS Firewall 300万query/60 domain entryを加えた既知項目の算術小計は約$19.265だが、**総額ではない**。DNS Firewall標準query chargeは最初の10億queryまで$0.60/million、domain listは$0.0005/domain-monthで算出した。custom metricsは発行時間に応じた按分課金、Secrets/alarms/zone/domain listはリソースを残す期間に応じた課金となる。CloudWatchの無料枠・新規アカウントcreditは計算から除外し、利用できる場合の値引きとして扱う（[CloudWatch料金](https://aws.amazon.com/cloudwatch/pricing/)、[Secrets Manager料金](https://aws.amazon.com/secrets-manager/pricing/)、[Route 53料金](https://aws.amazon.com/route53/pricing/)、[Route 53 Resolver DNS Firewall料金](https://aws.amazon.com/route53/pricing/)、[API Gateway料金](https://aws.amazon.com/api-gateway/pricing/)）。
 
 ### 稼働パターン
 
@@ -71,17 +72,17 @@ ALBは基本時間とLCUを分けている。ALBは時間とLCUで課金され�
 |---|---:|---|---|
 | 1時間 | $0.39〜0.42（約59〜63円） | 月次保持費・使用量課金は別 | 総額ではない |
 | 24時間連続 | $9.43〜10.01（約1,415〜1,502円） | 同上 | 総額ではない |
-| 月1回の8時間セッション | $3.14〜3.34（約472〜501円） | 13 secrets、25 alarms、PHZを残す場合、既知分で$8.20/月。30 custom metric seriesは8時間按分で約$0.10、API Gateway例は$0.035。20GiB data processing想定なら約$0.20 | 記載項目の部分小計は約$11.68〜11.87（約1,752〜1,781円）。RDS storage/Logs等は別 |
+| 月1回の8時間セッション | $3.14〜3.34（約472〜501円） | 13 secrets、25 alarms、PHZを残す場合、既知分で$8.20/月。30 custom metric seriesは8時間按分で約$0.10、API Gateway例は$0.035、20GiB PrivateLinkは約$0.20、DNS Firewallは300万query/60 domain entry想定で約$1.83 | 記載項目の部分小計は約$13.51〜13.70（約2,027〜2,055円）。RDS storage/Logs等は別 |
 | 毎日8時間を30日 | $94.35〜100.11（約14,153〜15,017円） | 月次保持費・使用量課金は別 | 総額ではない |
-| 720時間連続 | $283.04〜300.32（約42,460〜45,050円） | $17.435の既知項目と未価格化分を加算 | 総額はこれを上回る |
+| 720時間連続 | $283.04〜300.32（約42,460〜45,050円） | $19.265の既知項目と未価格化分を加算 | 総額はこれを上回る |
 
 ALBとInterface EndpointはECS/RDSを停止しただけでは時間課金が止まらない。セッション終了時にこれらも削除する運用を採る場合、DNS/Peering/API関連の作り直し時間と残存データ保持費を別計上する。RDS停止はstorage/snapshot課金を消さず、停止可能期間の制約があるため、長期保管はsnapshot後のinstance削除を検討する。AWS Pricing Calculator/Price ListでRDS storage、Logs、SQS、Lambda、DynamoDB、AppConfig、Route 53 health check、ECR/S3、転送、証明書を含めた正式見積を行うまで、3,000円以内を保証しない。
 
 ### 常時稼働の計画幅
 
-計画入力による算術小計の計画稼働費$283.04〜300.32に、Secrets/metrics/alarms/PHZ/API Gateway例/20GiB PrivateLink処理の既知費約$17.435を加えると約$300.48〜317.76/月（約45,071〜47,663円、税・未価格化分を除く）。既知項目へ設計上の20%予備費を適用すると約$360.57〜381.31（約54,086〜57,196円）だが、これは**RDS storage等を含む完全な総額ではなく、上限値でもない**。
+計画入力による算術小計の計画稼働費$283.04〜300.32に、Secrets/metrics/alarms/PHZ/API Gateway例/20GiB PrivateLink/DNS Firewallの既知費約$19.265を加えると約$302.31〜319.59/月（約45,346〜47,938円、税・未価格化分を除く）。既知項目へ設計上の20%予備費を適用すると約$362.77〜383.50（約54,415〜57,525円）だが、これは**RDS storage等を含む完全な総額ではなく、上限値でもない**。
 
-ユーザー提示の常時稼働最小構成レンジは約¥55,500〜58,200/月である。現時点の明細から算出した20%予備費込み既知項目は約¥54,086〜57,196/月で、下限・上限とも差が残る。未価格化のRDS storage/backup、Logs、Lambda/SQS/AppConfig/DynamoDB、Route 53 health check、転送、税などを含めれば上振れし得るが、差額の根拠を確定できていないため、¥55,500〜58,200は暫定計画レンジとして併記し、Price List/Calculatorで同じ前提の内訳が一致するまで確定額として扱わない。最終値は東京の現行料金をCalculatorで確定し、未価格化項目と税を加えてから提示する。
+ユーザー提示の常時稼働最小構成レンジは約¥55,500〜58,200/月である。DNS Firewall query費を3 VPC合計300万query、60 domain entryとして加えた現時点の明細ベース20%予備費込み既知項目は約¥54,415〜57,525/月で、下限・上限とも差が残る。未価格化のRDS storage/backup、Firewall blocked-query Logs、Lambda/SQS/AppConfig/DynamoDB、Route 53 health check、転送、税などを含めれば上振れし得るが、差額の根拠を確定できていないため、¥55,500〜58,200は暫定計画レンジとして併記し、Price List/Calculatorで同じ前提の内訳が一致するまで確定額として扱わない。最終値は東京の現行料金をCalculatorで確定し、未価格化項目と税を加えてから提示する。
 
 ### HA比較（未承認、概算）
 

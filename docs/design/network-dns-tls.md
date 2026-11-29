@@ -4,7 +4,7 @@
 
 | VPC | CIDR | 主要リソース | Peering |
 |---|---|---|---|
-| Common | 10.0.0.0/16 | Service A、Lambda①②③④⑤、API Gateway VPCE、ECR/Logs/Secrets/SQS/AppConfigData/Lambda endpoint、DynamoDB Gateway Endpoint | Prod、UAT |
+| Common | 10.0.0.0/16 | Service A、Lambda①②③④⑤、API Gateway VPCE、ECR/Logs/Secrets/SQS/AppConfigData/Lambda endpoint、DynamoDB Gateway Endpoint、Route 53 Resolver DNS Firewall | Prod、UAT |
 | Prod | 10.1.0.0/16 | Internal ALB、ECS B、RDS Prod、ECR/Logs/Secrets endpoints | Commonのみ |
 | UAT | 10.2.0.0/16 | Internal ALB、ECS B、RDS UAT、ECR/Logs/Secrets endpoints | Commonのみ |
 
@@ -47,6 +47,7 @@ Outboundは次の対応表だけを許可し、他の宛先へのegressは作ら
 | Source SG | Egress destination | Port | 制約 |
 |---|---|---:|---|
 | Service A task | Common execute-api VPCE SG、Prod ALB SG、Common Secrets Manager/ECR API/ECR DKR/Logs VPCE SG | 443 | UAT ALB/VPCEなし |
+| Service A task | Common S3 Gateway Endpoint managed prefix list | 443 | Fargate ECR image layer取得だけ |
 | Lambda① | Prod ALB SG、Common SQS/Secrets Manager/AppConfigData/CloudWatch Logs VPCE SG | 443 | UAT向け経路なし。AppConfigはData Planeのみ |
 | Lambda① | Common DynamoDB Gateway Endpoint prefix list | 443 | route tableでEndpoint経由に固定 |
 | Lambda② | UAT ALB SG、Common SQS/Secrets Manager/AppConfigData/Lambda/CloudWatch Logs VPCE SG | 443 | Prod ALB向け経路なし |
@@ -57,12 +58,20 @@ Outboundは次の対応表だけを許可し、他の宛先へのegressは作ら
 | Lambda⑤ | Common DynamoDB Gateway Endpoint prefix list | 443 | guard lock/lease sweepをroute tableでEndpoint経由に固定 |
 | Prod ECS task | Prod RDS SG | 5432 | 同一環境DBのみ |
 | Prod ECS task | Prod ECR API/ECR DKR/Logs/Secrets Manager VPCE SG | 443 | UAT/Common application endpointへ接続しない |
+| Prod ECS task | Prod S3 Gateway Endpoint managed prefix list | 443 | Fargate ECR image layer取得だけ |
 | UAT ECS task | UAT RDS SG | 5432 | 同一環境DBのみ |
 | UAT ECS task | UAT ECR API/ECR DKR/Logs/Secrets Manager VPCE SG | 443 | Prod/Common application endpointへ接続しない |
+| UAT ECS task | UAT S3 Gateway Endpoint managed prefix list | 443 | Fargate ECR image layer取得だけ |
 
 HTTPSはService A/LambdaからALBまでで終端する。ALBからECS targetへのHTTP/8080はprivate subnet内に限定し、ECS task SGのingress sourceを環境別ALB SGだけにする。target側TLSを採る場合は、その証明書配布・更新方式とSecretsを別設計レビューし、現設計へ暗黙に追加しない。
 
 全VPCで`enableDnsSupport=true`、`enableDnsHostnames=true`を有効化する。両VPC PeeringではDNS resolution（Requester/Accepter側）を有効化し、CommonからProd/UATのInternal ALB DNS名を解決できることを疎通試験で確認する。Prod→UATのルートと名前解決は許可しない。
+
+### Route 53 Resolver DNS Firewall
+
+各VPCに標準のRoute 53 Resolver DNS Firewall rule groupを関連付け、VPCごとの許可リストを先に評価し、最後に未登録domainをblockする。許可対象は`example.internal`のPrivate Hosted Zone名、各VPCで実際に使うAWS Interface/Gateway EndpointのFQDN、ALB/execute-apiのDNS alias chainとする。`*.amazonaws.com`のような広いsuffixは許可せず、ECR image layer取得に限り必要なS3 regional endpoint patternを含める。CNAME redirection chain全体を評価し、必要なtarget domainも許可リストへ明示する。許可リストはTC-036のDNS query証跡とCDK outputから更新し、未確認domainを本番設定へ追加しない。
+
+DNS FirewallはVPC Resolverを通るDNS queryを制御する。Security GroupはAmazonProvidedDNSへのqueryを遮断できないため、Resolverを迂回する任意DNS先はSG egress allowlistとNATなしで到達不能にする。FirewallはIP通信自体を遮断しないので、SG、route、Endpoint policyの制限を併用する。DNS Firewall failure時はVPC Resolverのfail-closedを選び、未許可domainを通さない。これはDNS Firewall障害時にVPC内の名前解決が失敗し得る可用性 trade-off であり、AWS上でProd API/DNS疎通を確認する。DNS Firewallのblocked-queryだけをCloudWatch Logsへ出し、7日保持、platform security roleだけに読取を許可する。QNAMEには秘密を埋め込まれる可能性があるため、domain文字列をalarm、通常アプリログ、証跡へ転記しない。`AWS/Route53Resolver`の5分集計metricとblocked-query count metric filterで検知し、block発生をWarning、連続増加をSecurity Criticalとして扱う。標準DNS Firewallのquery課金、domain-list保管費、CloudWatch Logs費はコスト見積へ加える。DNS Firewall Advancedは使用しない。
 
 ## 3. Private API Gateway
 
@@ -84,7 +93,7 @@ Private Custom Domainは`api.example.internal`（業務failover名）と`relay-p
 
 共通名`api.example.internal`だけでなく、`relay-primary.example.internal`（VPCE→Private API→Lambda①の`/readyz`）と`prod-direct.example.internal`（Prod ALB→Service B `/health`）を個別にprobeする。Lambda③は1分Schedulerから両名を独立して呼び、TLS CA/hostname検証を行い、成功1/失敗0のstandard-resolution custom metricをEMFで毎回出す。PrimaryのCloudWatch alarmは`RelayPrimaryProbe`の1-minute period / 1 datapoint / threshold 1 / missing breachingとし、CloudWatch metric health checkのinsufficient-data statusはUnhealthyに設定する。Secondary recordは`ProdDirectProbe`の同条件health checkとALB `EvaluateTargetHealth=true`を両方要求し、clientから見たTLS/HTTP pathとALB target readinessを確認する。Route 53はCloudWatch Alarm stateではなくmetric data streamを評価する。Route 53 HTTPS checker自身はTLS certificateを検証しないため、Lambda③ probeは検証済みCAとhostnameを使う。`/readyz`は固定Prod `GET /health`（DB readinessを含む）を確認し、UAT/SQS/data mutationは行わない。ALB target groupはHTTP/8080 `/health`（同じProd DB readiness）とし、liveness専用`/healthz`をFailover判定に使わない。HTTPSはALBで終端し、ALB→ECSはprivate subnet内でALB SGからのみに許可する。Health Check IDs、alarm設定、Primary/Secondary recordの両条件、CA期限、metric欠測時のunhealthy扱いをCDK Assertionsと障害試験で確認する。
 
-EventBridge Schedulerは1分scheduleでも配信精度が最大60秒であり、起動、Lambda処理、EMF取込み、CloudWatch評価、Route 53のDNS回答、Resolver/client cacheが連なるためRTO 1分を保証しない。Scheduleは`FlexibleTimeWindow=OFF`とし、target inputの`scheduledTime`へ`<aws.scheduler.scheduled-time>`を設定する。Primary probeが成功しても直ちにmetricを1へ戻さず、Lambda③は`MirrorCircuitState(PK=ROUTE53, SK=PRIMARY_RECOVERY)`に連続成功開始時刻、実際のprobe成功時刻、最後に処理したScheduler時刻を強整合読取・条件付き更新で保持する。Schedulerの最大60秒配信精度、Lambda async event age60秒、30秒の余裕を合わせ、`scheduledTime`から150秒超のeventはmetricを発行しない。Primary probe失敗、前回scheduled timeから90秒超の欠測、実際の成功probe間隔が150秒超、またはDynamoDB制御状態の読取/更新失敗で安定期間を破棄し、Primary metricを0または欠測（Unhealthy）にする。scheduled timeと実測probe時刻の両方で300秒以上が経過し、その間のsuccess probeが連続した場合だけPrimary metricを1へ戻し、Route 53は自動failbackする。古い/重複Scheduler eventは状態を巻き戻さず、安定期間に加算しない。5分はfailback hold-downであり、障害からSecondaryへ切り替えるRTOには含めない。
+EventBridge Schedulerは1分scheduleでも配信精度が最大60秒であり、起動、Lambda処理、EMF取込み、CloudWatch評価、Route 53のDNS回答、Resolver/client cacheが連なるためRTO 1分を保証しない。Scheduleは`FlexibleTimeWindow=OFF`とし、target inputの`scheduledTime`へ`<aws.scheduler.scheduled-time>`を設定する。Primary probeが成功しても直ちにmetricを1へ戻さず、Lambda③は`MirrorCircuitState(PK=ROUTE53, SK=PRIMARY_RECOVERY)`に連続成功開始時刻、実際のprobe成功時刻、最後に処理したScheduler時刻、probe完了時刻`lastProbeAt`を強整合読取・条件付き更新で保持する。Schedulerの最大60秒配信精度、Lambda async event age60秒、30秒の余裕を合わせ、`scheduledTime`から150秒超のeventはmetricを発行しない。Primary probe失敗、前回scheduled timeから90秒超の欠測、実際の成功probe間隔が150秒超、またはDynamoDB制御状態の読取/更新失敗で安定期間を破棄し、Primary metricを0または欠測（Unhealthy）にする。scheduled timeと実測probe時刻の両方で300秒以上が経過し、その間のsuccess probeが連続した場合だけPrimary metricを1へ戻し、Route 53は自動failbackする。古い/重複Scheduler eventは状態を巻き戻さず、安定期間に加算しない。Lambda①/②はroute-control stateの`lastProbeAt`が150秒より古い、欠落、不正の場合もcontrol path staleと判断してミラーをfail-closedにする。これはhealth-checker停止時にUATの順序・状態が進むのを抑えるためのfreshness limitであり、150秒未満の自動検知を保証するものではない。5分はfailback hold-downであり、障害からSecondaryへ切り替えるRTOには含めない。
 
 Primary `/readyz`は認証不要で固定Prod `/health`（DB readinessを含む）までを確認する。DNS自動切替の対象はRelay/API統合経路の障害であり、Bearer認証validatorの不一致だけではhealth metricを切り替えない。Lambda①の401/403は別の低カーディナリティmetric/alarmでWarning、継続時Criticalとして扱い、TC-027でRelay/直接接続双方の有効・無効Bearerを確認する。認証不整合時のRTOをRoute 53 failoverの保証範囲に含めない。
 
@@ -120,5 +129,7 @@ Private API Gateway、Prod ALB、UAT ALBはそれぞれ接続先DNS名のSANを�
 - [Interface VPC endpoint subnets](https://docs.aws.amazon.com/vpc/latest/privatelink/interface-endpoints.html)
 - [EventBridge Scheduler schedule precision](https://docs.aws.amazon.com/scheduler/latest/UserGuide/schedule-types.html)
 - [EventBridge Scheduler context attributes](https://docs.aws.amazon.com/scheduler/latest/UserGuide/managing-schedule-context-attributes.html)
+- [Route 53 Resolver DNS Firewall](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/resolver-dns-firewall.html)
+- [DNS Firewall query logging](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/firewall-resolver-query-logs-configuring.html)
 - [Route 53 record change batches are transactional](https://docs.aws.amazon.com/Route53/latest/APIReference/API_ChangeResourceRecordSets.html)
 - [Route 53 record-set IAM condition keys](https://docs.aws.amazon.com/Route53/latest/DeveloperGuide/specifying-conditions-route53.html)

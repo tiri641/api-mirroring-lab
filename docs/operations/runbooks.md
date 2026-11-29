@@ -20,7 +20,7 @@
 ## フェイルオーバー
 
 - `api.example.internal`のDNS回答、Primary/Secondary個別health、各CloudWatch metric health check/Alarm、ALB healthy host、API Gateway/Lambda errorsを確認する。Health checkはTLS client検証済みLambda③ probeのmetricを使い、metric欠測はUnhealthyとして記録する。
-- health-checker failure queueが増加、またはLambda③ probe heartbeatが2分欠測した場合はFailover control path failureとしてCritical対応する。両health checkがUnhealthyになり得るためSecondaryへの自動切替を前提にせず、Scheduler/Lambda③/Logs VPCE/Route 53 metricを復旧し、認証付きdirect Prod probeで正常を確認する。DNS回答が不適切な場合は、`dns-override` protected GitHub Environmentの二者承認workflowを使う。workflowは既存のPrimary/Secondary `api.example.internal A` Alias recordを単一のSimple Alias（Prod Internal ALB、`EvaluateTargetHealth=true`）へ一つのChangeBatchで置換する。利用者入力のtargetは受け付けず、Hosted Zone/record name/type/actionとCDK outputのProd ALB DNS名・HostedZoneIdと完全一致するtargetだけを許可し、callerが提示した値の不一致はRoute 53 APIを呼ぶ前に拒否する。Route 53の変更状態がINSYNCになり、新規TCPによるBearer付き非破壊APIが成功したことを確認し、変更期限・CloudTrail change ID・承認者を記録する。Health-check path復旧後はIaCに記録したFailover Primary/Secondaryの2 Alias recordを一つのChangeBatchで復元し、DNS回答・Health Check・認証疎通を確認する。失敗時は変更を重ねず、直前のIaC record setへ戻してCloudTrailとRoute 53 change statusを確認する。
+- health-checker failure queueが増加、またはLambda③ probe heartbeatが2分欠測した場合はFailover control path failureとしてCritical対応する。両health checkがUnhealthyになり得るためSecondaryへの自動切替を前提にせず、Scheduler/Lambda③/Logs VPCE/Route 53 metricを復旧し、認証付きdirect Prod probeで正常を確認する。DNS回答が不適切な場合は、`dns-override` protected GitHub Environmentの二者承認workflowを使う。workflowはDNS record変更より先に`failoverGapGate=OPEN`を監査付きで条件更新し、既存のPrimary/Secondary `api.example.internal A` Alias recordを単一のSimple Alias（Prod Internal ALB、`EvaluateTargetHealth=true`）へ一つのChangeBatchで置換する。利用者入力のtargetは受け付けず、Hosted Zone/record name/type/actionとCDK outputのProd ALB DNS名・HostedZoneIdと完全一致するtargetだけを許可し、callerが提示した値の不一致はRoute 53 APIを呼ぶ前に拒否する。Route 53の変更状態がINSYNCになり、新規TCPによるBearer付き非破壊APIが成功したことを確認し、変更期限・CloudTrail change ID・承認者を記録する。Health-check path復旧後はIaCに記録したFailover Primary/Secondaryの2 Alias recordを一つのChangeBatchで復元し、DNS回答・Health Check・認証疎通を確認する。失敗時は変更を重ねず、直前のIaC record setへ戻してCloudTrailとRoute 53 change statusを確認する。
 - Primaryだけの障害ならSecondaryへ切替え、サービスAの新規TCPでBearer付き非破壊APIのprod応答を確認する。Service B側の認証結果も記録する。
 - Secondaryも不健全ならDNS切替では復旧しない。本番サービス障害としてService B/ECS/RDSを調査。
 - 既存TCP/Keep-Aliveは移送されない。RTO証跡に含める。
@@ -28,10 +28,16 @@
 
 ## フェイルバック
 
-- Lambda③はDynamoDB route-control状態を使い、scheduled timeと実probe時刻の両方で連続成功が300秒に達した後だけ`RelayPrimaryProbe=1`を発行する。probe失敗、scheduled time gap 90秒超、実probe gap 150秒超、または状態読み書き障害でhold-downをリセットし、metricをUnhealthyに保つ。Route 53のPrimary選択はこのmetric回復後に自動で戻る。運用者はDNS回答、Health Check、CloudWatch metric/Alarm、API Gateway/Lambda/Prod ALBのhealth・5xx・latencyを確認し、切替時刻、ミラー停止期間、`prodAccepted - sqsSent`差分を記録する。
+- Lambda③はDynamoDB route-control状態を使い、scheduled timeと実probe時刻の両方で連続成功が300秒に達した後だけ`RelayPrimaryProbe=1`を発行する。probe失敗、scheduled time gap 90秒超、実probe gap 150秒超、または状態読み書き障害でhold-downをリセットし、metricをUnhealthyに保つ。Route 53のPrimary選択はこのmetric回復後に自動で戻る。Lambda①/②は`lastProbeAt`が150秒より古い場合もmirrorをfail-closedにする。運用者はDNS回答、Health Check、CloudWatch metric/Alarm、API Gateway/Lambda/Prod ALBのhealth・5xx・latencyを確認し、最後の成功probe以降のProd変更を`ingressPath`、Correlation ID、sequence record、SQS送信、UAT outcomeで照合する。`prodAccepted - sqsSent`差分は件数だけで判断しない。未転送変更がある、または有無を確定できない場合はgateを開いたままUAT mirrorを停止し、SQS/DLQ/failureを保全する。sequence skipや自動再送はしない。別途承認済みUAT修復が完了した場合、または照合で未転送変更がないと証明できた場合だけ二者承認の監査付き変更でgateを閉じ、queue順序を確認してからESMを再開する。
 - hold-down中にSecondaryを維持する必要がある場合は、二者承認付き`dns-override` workflowで固定CDK outputのProd ALB Simple Aliasへ切り替え、解除時にIaCのFailover Alias pairへ戻す。任意targetを受け付けない。
 - 自動failback後に新規TCPでRelay経路のTLS/Bearerと非破壊APIを確認する。ミラー再開は別手順として、queue age、DLQ、UAT health、AppConfig、順序台帳を確認してから行う。
 - failback後は同一Correlation ID/requestIdの二重処理がないこと、Secondaryへの新規流入が止まりPrimaryへ戻ったこと、SQS送信差分とUAT結果を確認する。
+
+## DNS Firewall blocked query
+
+- `AWS/Route53Resolver`のblock metric/alarmで増加を検知したら、通常ログやチケットへdomain/QNAMEを転記せず、制限されたSecurity roleで7日保持のDNS Firewall query logだけを調査する。QNAMEは秘密を含む可能性があるため、調査証跡は集計値、rule group ID、時刻、変更IDを使う。
+- 必要なAWS service endpointまたはPrivate Hosted Zone名がblockされた場合は、CNAME chainと実際のVPC/endpointを設計書・CDK outputから特定し、二者レビュー後に最小domain allowlistだけを更新する。広い`*.amazonaws.com`許可は追加しない。
+- DNS Firewall障害時はfail-closedにより名前解決が止まり得る。Prod APIへの影響と許可済みDNS疎通を確認し、SecurityとSREの判断を記録する。fail-openへの切替はDNS exfiltration抑止を弱めるため、このRunbookだけで独断実施しない。
 
 ## DLQ/Failure Queue再送
 

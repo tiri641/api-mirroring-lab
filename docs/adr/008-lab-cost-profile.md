@@ -28,7 +28,7 @@
 
 ## 理由
 
-既存要件のInternal ALBと同一API構成を維持し、AWS上のAPIプロキシ、VPC Peering、フェイルオーバー、SQS、ECS、RDSの検証を可能にするためである。ALBを置き換える設計変更を避ける。1 task/serviceへ絞った計画入力の基礎固定費は約$283.04/月で、ALB LCU使用枠$0〜17.28を加えた計画稼働費は約$283.04〜300.32/月（約42,460〜45,050円）。Secrets、CloudWatch metrics/alarms、Private Hosted Zone、API Gateway REST例、20GiB PrivateLink data processingを含む既知項目へ20%予備費を加えた計画入力は約¥54,086〜57,196/月だが、RDS storage等を含む完全な総額でも上限値でもない。ユーザー提示の常時稼働最小構成レンジ¥55,500〜58,200/月との明細差は未解消のため、両方を暫定値として扱い、Calculatorで同じ前提を再計算する。これはCalculatorで確定した価格ではない。詳細は[コスト見積](../cost/estimate.md)を正本とし、Tokyoの現行料金をAWS Price List/Calculatorで作成前に再確認する。
+既存要件のInternal ALBと同一API構成を維持し、AWS上のAPIプロキシ、VPC Peering、フェイルオーバー、SQS、ECS、RDSの検証を可能にするためである。ALBを置き換える設計変更を避ける。1 task/serviceへ絞った計画入力の基礎固定費は約$283.04/月で、ALB LCU使用枠$0〜17.28を加えた計画稼働費は約$283.04〜300.32/月（約42,460〜45,050円）。Secrets、CloudWatch metrics/alarms、Private Hosted Zone、API Gateway REST例、20GiB PrivateLink data processing、DNS Firewall query/domain-list費を含む既知項目へ20%予備費を加えた計画入力は約¥54,415〜57,525/月だが、RDS storage等を含む完全な総額でも上限値でもない。ユーザー提示の常時稼働最小構成レンジ¥55,500〜58,200/月との明細差は未解消のため、両方を暫定値として扱い、Calculatorで同じ前提を再計算する。これはCalculatorで確定した価格ではない。詳細は[コスト見積](../cost/estimate.md)を正本とし、Tokyoの現行料金をAWS Price List/Calculatorで作成前に再確認する。
 
 ## トレードオフと制約
 

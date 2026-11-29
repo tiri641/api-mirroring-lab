@@ -39,6 +39,8 @@ Lambda①はProd mutation前に`resourceKey`単位のDynamoDB control leaseを�
 
 lease競合、control table timeout、sequence欠番、SQS送信結果不明の場合は、Prod同期要求を継続し本番応答を優先するが、その変更をUATへ送らず、masked failure recordを保存してGroupを`BLOCKED`にする。DynamoDBが利用不能でblock記録を保存できない場合もSQSへ送らず、後続のsequence gap検査でGroupをblockする。active holderは送信前にlease ownershipとGroup状態を条件付き確認する。Lambda①の実行上限7秒はlease TTL15秒より短く、実行終了後に古いholderが送信を続けない。Groupがblockedなら以後enqueueしない。これはUAT欠損を許容するfail-closed動作であり、順序を確定できない操作は手動復旧対象として記録する。正常な連続sequenceだけがFIFOへ到着し、順序を確定できない場合は後続を止める。
 
+Route 53 failoverまたはroute-control state stale中のProd変更は、直接ALB経由ならLambda①/SQSを通らず、gate OPEN後にRelay経由ならLambda①がenqueueを抑止するため、いずれもProd ETagと`lastEnqueuedSequence`の差が生じる可能性がある。Lambda③はPrimary probe不健全時に`failoverGapGate=OPEN`を永続化してからPrimary unhealthy metricを出す。health-checker停止時はLambda①/②が`lastProbeAt`の150秒超過をstaleとして扱い、enqueueを止め、Lambda②はUAT I/OをせずMain ESMを停止する。手動DNS overrideも先にgateをOPENにする。DNSがPrimaryへ自動failbackしてもgateはOPENのままとする。最後の成功probe以降の全Prod mutationを`ingressPath`、Correlation ID、sequence/SQS/UAT outcomeで照合し、未転送変更が一件でもある、または有無を確定できない場合は全mirrorをpausedのまま保ち、既存queueを自動処理/削除せず、sequenceを飛ばして再開しない。別途承認されたUAT修復または照合で未転送変更なしを確認した場合だけ、二者承認・監査付きでgateを閉じる。自動データ再同期は対象外であり、修復手順が承認・実施されない場合はUAT mirror停止を継続する。
+
 ### MirrorGroupBlocksとUAT lease
 
 `MirrorGroupBlocks`はresource control (`PK=groupId, SK=CONTROL`) とper-sequence record (`SK=sequence`)を持つ。control rowは`lastEnqueuedSequence`、`lastCompletedSequence`、`enqueueLeaseId`、`leaseUntil`、`state`、`blockedAt`、`releaseAuditId`を持ち、resourceが存在する間TTLを設定しない。期限付き`PROCESSING` control rowだけに`GSI1PK=lease#<00..15>`（groupIdのHMAC先頭nibble）、`GSI1SK=leaseUntilEpochMs`を設定する。完了/解除時にGSI属性を削除する。Lambda⑤は毎分16 shardを期限範囲Queryし、結果は候補に限る。各base rowを強整合Getし、state/leaseUntilを再検証してから条件付き更新する。GSI eventual consistencyを確定判断に使わず、`Scan`もしない。per-sequence record (`SK=SEQ#<zero-padded-sequence>`)は`requestId`、HMAC済み`idempotencyKey`、masked `payloadDigest`、state、failureType、failureRecordId、sourceMessageIdを持ち、完了または解決後14日でTTL削除する。これにより長期間アイドル後も高水位値を失わない。UAT PostgreSQLのresource version/tombstoneが処理済みsequenceの業務上の正本であり、sequence検査とCRUDは同じDB transactionで行う。
@@ -55,7 +57,7 @@ AppConfigは通常のroute・enqueue・forward設定に使うが、緊急遮断�
 
 ### TTL・キー更新
 
-`MirrorGroupBlocks`はDynamoDB on-demand、暗号化を採用する。PITRは低コストlabで無効、HA/実運用で有効化時に別見積する。resource control rowはresource削除・全queue drain後も14日間保持し、その後だけ削除する。per-sequence terminal recordはterminal化後14日でTTL削除する。HMAC/group/idempotency keyを稼働中に差し替えると、resource identity・UAT DB ID・冪等性キーが変わり得るため、Phase 0のラボではin-place rotationを禁止する。キーを変更する場合は全mirror queue/DLQ/failure queueとGroup recordを解決・drainし、UAT lab DB/idempotency recordsを破棄して新しいproject epochとして再作成する。実運用でデータを保持したまま鍵を更新するにはstable mapping/re-key機構が必要で、今回の対象外・要件変更とする。DynamoDB Gateway EndpointをCommon VPCへ追加し、NATは使わない。
+`MirrorGroupBlocks`はDynamoDB on-demand、暗号化を採用する。PITRは低コストlabで無効、HA/実運用で有効化時に別見積する。resource control rowはresource存在中は高水位を保持し、resource削除・全queue drain後も14日間保持してから削除する。per-sequence terminal recordはterminal化後14日でTTL削除する。HMAC/group/idempotency keyを稼働中に差し替えると、resource identity・UAT DB ID・冪等性キーが変わり得るため、Phase 0のラボではin-place rotationを禁止する。キーを変更する場合は全mirror queue/DLQ/failure queueとGroup recordを解決・drainし、UAT lab DB/idempotency recordsを破棄して新しいproject epochとして再作成する。実運用でデータを保持したまま鍵を更新するにはstable mapping/re-key機構が必要で、今回の対象外・要件変更とする。DynamoDB Gateway EndpointをCommon VPCへ追加し、NATは使わない。
 
 ## 4. UAT DB冪等性
 

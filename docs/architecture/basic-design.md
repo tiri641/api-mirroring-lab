@@ -30,7 +30,7 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 
 ### 1.2 フェイルオーバー
 
-同じ `api.example.internal` のSecondary Aliasは本番Internal ALBを指す。中継Primaryが不健全かつProd Secondaryが健康な場合、DNSは本番ALBへ解決され、サービスAのコード変更なしに既存のAPI契約と本番Bearer Tokenで直接接続できる。Service Bはプロキシ経由・直接ALB経由の両方でBearer認証を必須とし、直接経路が認証gateを迂回しないようにする。本番自体が停止している場合はSecondaryも不健全となり、切替だけでは復旧しない。Lambda③/Common VPC/metric経路が停止すると両metricが欠測するため自動でSecondaryを選べる保証はなく、Critical alarmとhealth path復旧Runbookを使う。AZ全停止に対する自動切替はこのsingle-AZ compute profileの保証外である。
+同じ `api.example.internal` のSecondary Aliasは本番Internal ALBを指す。中継Primaryが不健全かつProd Secondaryが健康な場合、DNSは本番ALBへ解決され、サービスAのコード変更なしに既存のAPI契約と本番Bearer Tokenで直接接続できる。Service Bはプロキシ経由・直接ALB経由の両方でBearer認証を必須とし、直接経路が認証gateを迂回しないようにする。本番自体が停止している場合はSecondaryも不健全となり、切替だけでは復旧しない。Lambda③/Common VPC/metric経路が停止すると両metricが欠測するため自動でSecondaryを選べる保証はなく、Critical alarmとhealth path復旧Runbookを使う。AZ全停止に対する自動切替はこのsingle-AZ compute profileの保証外である。Lambda③がPrimary障害を検知するとDynamoDBの`failoverGapGate`をOPENにし、Relay復帰後のLambda①はProd同期を継続してSQS enqueueだけを抑止し、Lambda②はUAT I/Oを止めて自身のMain ESMを無効化する。Lambda①/②は`lastProbeAt`が150秒より古い場合もcontrol state不明と判断して同じfail-closed動作を行う。Route 53の自動failbackだけではgateを解除しない。最後の成功probe以降のProd変更について直接/Relayの`ingressPath`、Correlation ID、sequence、SQS、UAT結果を照合する。未転送変更がある、または転送有無を確定できない場合はUAT状態を不整合の可能性ありとして扱い、欠番sequenceを自動skip/replayせず、operatorが別途承認済みUAT修復を行うまでmirrorを停止する。照合上未転送変更がない場合だけ監査付きでgateを閉じられる。自動再同期機能は本対象外であり、修復不能時はUAT mirror停止を継続する。
 
 ## 2. コンポーネント責務
 
@@ -38,15 +38,15 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 |---|---|---|
 | Service A | 画面/APIクライアント。通常の本番API契約のみを知る | 中継の存在・UATを知らない |
 | Private API Gateway | private ingress、method/path、resource policy、payload制限 | 5xx/timeoutは中継障害として監視 |
-| Lambda① | auth gate、prod同期転送、mask、AppConfig判定、SQS送信、構造化ログ | 本番応答を優先。mask/SQS失敗はUATだけ欠損 |
+| Lambda① | auth gate、prod同期転送、mask、AppConfig判定、failover gap gate/freshness読取、SQS送信、構造化ログ | 本番応答を優先。mask/SQS/route-control/failover gap gateの失敗または150秒超のstale stateはUATだけ抑止 |
 | SQS FIFO | UATバッファ、MessageGroup単位の順序、DLQ | UAT障害時も本番から隔離 |
-| Lambda② | UAT認証付与、HTTP分類/再試行、failure queue、メトリクス | 永久失敗を隔離。重複はDBで吸収 |
+| Lambda② | UAT認証付与、HTTP分類/再試行、failover gate/freshness確認とMain ESM停止、failure queue、メトリクス | gate OPENまたは150秒超のstale stateではUAT I/Oなし・Main ESM停止。永久失敗を隔離。重複はDBで吸収 |
 | Lambda④ | 承認済みのfailure recordだけを同期replayし、UAT結果を台帳へ記録 | Lambda②/⑤と実行Roleを分離し、SQS受信/送信/削除やESM操作を許可しない |
 | Lambda③ | Primary/Secondary個別TLS probe、DynamoDB route-controlによる5分復帰hold-down、health metric発行 | probe/control-path/route-control障害時はPrimaryをUnhealthyに保つ。health-checker全体停止時にSecondary選択は保証できない。業務SQS/ESM操作や業務Secretを持たない |
 | Lambda⑤ | DLQ guard、stale lease sweep、main ESM停止、failure recordの永続化 | 共有DynamoDB lockで直列化し、DLQ itemのACK前にsourceAckReadyを確認。UAT/Prod APIへ直接接続しない |
 | Health-check failure queue | Scheduler delivery、Lambda③ probe、Lambda⑤ scheduled sweepの失敗eventを受けるStandard queue | 1件以上でCritical通知。自動DNS切替の代わりとは扱わない |
 | EventBridge Scheduler | 1分ごとにLambda③ probeとLambda⑤ stale lease sweepを起動。payloadへ`<aws.scheduler.scheduled-time>`を渡し、FlexibleTimeWindow OFF、delivery retryなし、event age 60秒 | Lambda async ageとの合算でscheduled eventのstale cutoffは150秒。failure queueとheartbeat alarmで起動/実行失敗を可視化 |
-| MirrorCircuitState | route単位のSQS enqueue circuit breaker、キャッシュなしで読むGlobal PII emergency latch、Route 53 Primaryの復帰hold-downをDynamoDBで管理 | Lambda①の状態ストア障害はSQS登録をfail-closedにしてProd応答を継続。Lambda③のroute-control障害はPrimary healthをUnhealthyに保ちCritical通知 |
+| MirrorCircuitState | route単位のSQS enqueue circuit breaker、Global PII emergency latch、Route 53 Primary復帰hold-down、failover gap gateをDynamoDBで管理 | Lambda①のstate read障害はSQS登録をfail-closedにしてProd応答を継続。Lambda③のroute-control障害はPrimary healthをUnhealthyに保ちCritical通知。gap gateはoperatorだけが解除 |
 | MirrorFailureRecords | SQS送信失敗・DLQ guard時のマスキング済み再送envelope、HMAC requestId由来failureRecordId、failureDeliveryStateを14日保持 | raw PIIは保存せず、`sourceAckReady`とESM Disabledを確認してからsource/DLQを終端ACK |
 | Service B | 本番/UAT共通CRUD、認証、業務処理 | UAT障害はSQSへ滞留/隔離 |
 | RDS | 環境別に業務データとidempotencyを保持 | 共有禁止、公開禁止 |
@@ -103,19 +103,43 @@ Lambda①はAPI Gateway統合8秒に対して7秒で強制終了し、Prod同期
 sequenceDiagram
     participant A as Service A
     participant DNS as Route 53 Failover
+    participant H as Lambda③ / route-control
     participant R as Lambda①
     participant P as Prod B
     participant Q as SQS FIFO
     participant F as Lambda②
     participant U as UAT B
 
+    H->>H: Primary probe failure
+    H->>H: Persist failoverGapGate=OPEN and lastProbeAt
+    H->>DNS: Publish Primary unhealthy metric
     A->>DNS: resolve api.example.internal
-    DNS-->>A: Primary unhealthy + Secondary healthy -> Prod ALB
-    A->>P: direct prod request (same contract)
-    P-->>A: prod response
-    Note over Q,U: UAT mirroring may stop during failover
-    Q-->>F: messages can remain pending or be isolated
-    F-->>Q: retry/failure queue/DLQ
+    alt Primary selected
+        DNS-->>A: Relay API Gateway VPCE
+        A->>R: request (same contract)
+        R->>P: Continue synchronous Prod request
+        P-->>R: Prod response
+        R->>R: OPEN/stale route-control state suppresses SQS enqueue
+        R-->>A: Prod response only
+    else Secondary selected
+        DNS-->>A: Prod ALB
+        A->>P: direct Prod request (same contract)
+        P-->>A: Prod response
+    end
+    Q-->>F: On next batch, read gate/freshness before UAT I/O
+    F->>F: OPEN/stale state disables own ESM; do not ACK
+    Note over Q,U: Existing messages remain buffered; in-flight HTTP cannot be cancelled atomically
+    H->>DNS: After stable recovery, publish Primary healthy metric
+    DNS-->>A: Automatic failback may return to Relay
+    Note over H,U: Gate stays OPEN. Reconcile all Prod mutations since last fresh probe by ingressPath/Correlation ID/sequence/SQS/UAT outcome; no sequence skip or automatic replay
+    alt No unmatched Prod mutation, or separately approved UAT repair completed
+        H->>H: Operator closes gate with two-person audit
+        F->>Q: Enable ESM after queue/sequence checks
+        Q->>F: Resume FIFO delivery
+        F->>U: Send ordered masked request
+    else Missing/uncertain mutation
+        Note over Q,U: Keep gate OPEN and UAT mirroring paused; preserve queues
+    end
 ```
 
 ## 5. 運用停止状態

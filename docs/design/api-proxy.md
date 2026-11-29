@@ -39,7 +39,7 @@ Lambda①はマスキング・SQS登録より前に、本番Bearerの存在、�
 
 この検証はハンズオンの暫定Bearer方式である。実運用でJWT/JWKSやmTLSなどに変更する場合はLambda①のauth adapterと契約テストを変更する必要があり、AppConfigだけでは切替できない。
 
-認証gateを通過した後は、Prod同期HTTP（最大5秒）とAppConfig cache/maskingの準備（100ms hard deadline）を並行実行する。両処理をhandler内でawaitし、Prodが2xxかつ有効ETagを返した場合だけ、Global PII latchのstrong read、sequence台帳、SQS SendMessage、ENQUEUED確定を一つの250ms absolute deadlineで行う。Prod 401/403/その他の失敗なら準備結果を破棄してenqueueしない。DynamoDB/SQS timeout、latch読取失敗、deadline超過は本番応答を返しUAT連携をskipする。AWS SDK retryは1回に固定し、AbortSignal後もPromiseがsettleするまでawaitする。handler終了後に残るpromiseやfire-and-forgetは禁止する。
+認証gateを通過した後は、Prod同期HTTP（最大5秒）とAppConfig cache/maskingの準備（100ms hard deadline）を並行実行する。両処理をhandler内でawaitし、Prodが2xxかつ有効ETagを返した場合だけ、Global PII latchと`MirrorCircuitState(PK=ROUTE53, SK=PRIMARY_RECOVERY)`をstrong readし、sequence台帳、SQS SendMessage、ENQUEUED確定を一つの250ms absolute deadlineで行う。`failoverGapGate=OPEN`、route-control state欠落/不正、`lastProbeAt`が150秒より古い、またはstate read失敗ならSQSへ送らずProd応答を返す。Prod 401/403/その他の失敗なら準備結果を破棄してenqueueしない。DynamoDB/SQS timeout、latch読取失敗、deadline超過は本番応答を返しUAT連携をskipする。AWS SDK retryは1回に固定し、AbortSignal後もPromiseがsettleするまでawaitする。handler終了後に残るpromiseやfire-and-forgetは禁止する。
 
 ## 5. AppConfigルート設定
 

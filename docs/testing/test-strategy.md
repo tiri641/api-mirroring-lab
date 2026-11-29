@@ -18,7 +18,7 @@
 | Relay integration | Lambda①のprod response優先、SQS message、timeout/failure | in-memory fake + LocalStackは補助 |
 | Forwarder integration | SQS event、partial failure、retry、DLQ、UAT HTTP | fake server + SQS contract |
 | Contract | Prod/UATの同一API schema/status/auth | OpenAPI/TypeScript contract test |
-| Infrastructure | VPC/route/SG/RDS private/SQS FIFO/IAM/alarms | CDK Assertions、cdk synth |
+| Infrastructure | VPC/route/SG/RDS private/SQS FIFO/IAM/alarms/DNS Firewall allowlist・association・log・metric filter | CDK Assertions、cdk synth |
 | E2E | Service A → Prod response → UAT DB | Playwright + API test |
 | Performance | direct/relay/mirror/UAT delay/queue backlog | k6、p50/p95/p99/error/throughput |
 | Resilience | Lambda faults, UAT stop, RDS fail, failover/failback | fault injection script、承認済AWSのみ |
@@ -35,9 +35,13 @@
 - 生PII/token/bodyがログ/SQS/DLQにない。
 - `Host`/absolute URLでSSRFできない。
 - Route 53のPrimary/Secondaryの証明書、auth、contractが一致する。
+- DNS Firewallで各VPCの必要FQDN/CNAME chainだけが許可され、未許可名がblockされてもQNAMEが通常ログ・Alarmへ漏れない。Firewallのfail-closed挙動がProd依存DNSへ与える影響を分離検証する。
+- Primary route-control heartbeatが150秒より古い、欠落、不正、read失敗の場合はLambda①のenqueueとLambda②のUAT I/Oをfail-closedにし、Lambda② ESMを停止する。health-checker障害とDNS fallbackが同時に起きても順序を飛ばさない。
 - マスキング後のUTF-8 JSON本文とMessageAttributesの合計が512KiB境界で判定され、超過時にSQSへ送られない。
 
 Red/Greenの証跡には、テストファイル、実行コマンド、意図した失敗の出力、実装後の成功出力、commit SHA、coverageを記録する。失敗テストを削除・skipしてGreenにしてはならない。
+
+DNS Firewall・VPC・Route 53の実動作、障害注入、AWS上の性能測定はPhase 0では実行しない。設計とCDK AssertionsをPhase 2以降に追加し、実AWS試験は対象アカウント、対象リソース、費用上限、承認記録を確認してから行う。
 
 ## 4. CI Gate案
 

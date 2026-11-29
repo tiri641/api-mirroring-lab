@@ -26,8 +26,8 @@
 
 | ID | 要件 | 設計上の扱い |
 |---|---|---|
-| AV-001 | 中継障害RTO目標1分、最大5分 | single-compute-AZ labではCloudWatch metric health checkをRoute 53 Failover recordに結び、Lambda③のTLS検証付きPrimary/Secondary probeでRelay integration failureを自動切替する。Primaryへの自動failbackは連続5分成功probe後だけ許可する。このhold-downはfailbackに適用しfailover RTOに含めない。health-checker/Common VPC/VPCE障害時は両metric欠測となり自動切替を保証しない。failover RTOは1分Scheduler/metric反映/DNS cacheを含めて実測し、1分達成は保証しない |
-| AV-002 | 欠損原因をCorrelation ID単位で識別 | 永続台帳は作らず、`prodAccepted`/`sqsSent`/UATDB/DLQのイベント集合で突合。Outbox対象外のためミラーRPOはベストエフォート |
+| AV-001 | 中継障害RTO目標1分、最大5分 | single-compute-AZ labではCloudWatch metric health checkをRoute 53 Failover recordに結び、Lambda③のTLS検証付きPrimary/Secondary probeでRelay integration failureを自動切替する。Primaryへの自動failbackは連続5分成功probe後だけ許可する。このhold-downはfailbackに適用しfailover RTOに含めない。Primary障害を検知したLambda③は`failoverGapGate=OPEN`を保持し、Lambda①はProd応答を続けつつSQS登録を抑止、Lambda②はUAT I/Oを停止してMain ESMを無効化する。Lambda①/②はroute-control stateの`lastProbeAt`が150秒より古い場合もhealth-checker停止/不明としてmirrorをfail-closedにする。DNS failback後もgateは自動解除せず、最後の成功probe以降のProd変更とUAT状態を運用者が照合するまでmirror再開を禁止する。health-checker/Common VPC/VPCE障害時は自動切替を保証しない。failover RTOは1分Scheduler/metric反映/DNS cacheを含めて実測し、1分達成は保証しない |
+| AV-002 | 欠損原因をCorrelation ID単位で識別 | 全イベントの永続監査台帳やTransactional Outboxは作らない。`prodAccepted`/`sqsSent`/UATDB/DLQ/`ingressPath`イベントをCorrelation IDで突合し、順序・冪等性に必要な最小制御状態だけを保持する。`MirrorGroupBlocks`の高水位はresource存在中保持し、resource削除とqueue/failure解決後14日で削除、terminal sequence recordは14日、idempotency recordは60日以上保持する。保持stateにraw PIIを入れない。Outbox対象外のためmirror RPOはbest effort。route-control gate OPEN中またはhealth-checker state stale時のすべてのProd mutationについて、ingressPath/Correlation ID/sequence/SQS/UATを照合する。未転送変更がある、または転送有無が不明ならUAT mirror停止を維持し、自動欠番skip/replayをしない |
 | AV-003 | UAT障害を本番へ波及させない | SQS、Lambda②Reserved/MaximumConcurrency、短い同期待ち時間 |
 | AV-004 | UAT重複を業務効果1回にする | 変更系ミラー対象はIdempotency-Key必須。UAT DBのUNIQUE制約と同一トランザクション。FIFOだけに依存しない |
 | AV-005 | transientのみ最大3 retry | 408/425/429/500/502/503/504/timeoutをtransientとし、同じIdempotency-Key/bodyによるLambda②内HTTP試行を初回含む最大4回、overall deadline 27秒。HTTP結果不明もこの上限内で再試行し、枯渇後は隔離して手動照会する。Main queueのunexpected handler errorは`maxReceiveCount=5`（初回を含む5配信後DLQ）で保護する。SQS receive countとHTTP試行回数を分離記録 |
@@ -38,6 +38,7 @@
 | SE-001 | PIIをSQSへ生で入れない | allowlist policy、HMAC-SHA256、Authorization除去、失敗時fail-closed |
 | SE-002 | 本番/UAT認証情報分離 | Lambda①は本番認証/HMAC、Lambda②はUAT認証だけ取得 |
 | SE-003 | 機密情報をログに出さない | body/token/password/HMAC key/PII URLを禁止 |
+| SE-004 | DNS queryを許可リスト化しDNS exfiltrationを抑止 | 3 VPCへstandard Route 53 Resolver DNS Firewall、VPC別allowlist、default block、blocked-query monitoring。SG/route/Endpoint policyも併用 |
 | OP-001 | Critical/Warning/Infoを通知 | CloudWatch Alarm/SNS/Dashboard、低トラフィック時のp95の扱いを明記 |
 | OP-002 | CodeDeployなしで安全なデプロイ | ECS標準更新、Lambda Version/Alias weighted routing、GitHub Actions手動承認/自動ロールバック |
 | OP-003 | 登録とUAT転送を独立停止 | `mirroringEnabled`、`sqsEnqueueEnabled`、`uatForwardingEnabled`、Event Source Mappingの実効条件を固定。UAT停止はbuffer-onlyを標準とし、保持期限リスクで停止継続を再承認 |
