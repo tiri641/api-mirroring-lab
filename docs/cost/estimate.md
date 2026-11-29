@@ -1,5 +1,7 @@
 # AWSコスト概算（Phase 0）
 
+暗号化費用前提: AWS管理キーを標準とし、Customer managed KMS keyは採用しない。CMKを追加する場合はkey月額料金とAPI利用料を再見積もりする。
+
 ## 1. 見積条件とプロファイル
 
 東京リージョン（`ap-northeast-1`）、On-Demand、720時間/月、USD/JPY=150（計画換算rateでありcurrent FX quoteではない）、税・割引・無料枠を除く計画見積である。AWS Pricing Calculatorによる正式見積ではない。2026年11月29日時点の設計入力であり、作成承認前にAWS Price ListとCalculatorで再取得する。AWS料金は地域・使用量により変わり、Budgetsは上限を強制しない。

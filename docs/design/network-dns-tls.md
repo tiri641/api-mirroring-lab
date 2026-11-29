@@ -31,11 +31,12 @@ VPC Peeringは非推移である。Common→Prod、Common→UATのルートだ�
 | Lambda① SG | SQS/Secrets/AppConfigData/Logs VPCE SG | 443 | AWS APIアクセス。業務宛先ではない |
 | Lambda② SG | UAT ALB SG | 443 | 非同期UAT転送 |
 | Lambda④ SG | UAT ALB SG | 443 | 承認済みfailure recordの手動replayのみ |
+| Lambda④ SG | Common AppConfigData/Secrets/Logs VPCE SG | 443 | replay前の設定取得、UAT credential、構造化ログ |
 | UAT ALB SG | UAT ECS task SG | 8080 | ALBでHTTPS終端後、private subnet内のHTTP target。Source SG限定 |
 | Lambda② SG | SQS/Secrets/AppConfigData/Lambda/Logs VPCE SG | 443 | AWS APIアクセス。ESM制御を含む |
 | Lambda⑤ SG | SQS/Lambda/Logs VPCE SG | 443 | DLQ guard、ESM停止、状態確認、EMF logs |
 | Lambda⑤ SG | Common DynamoDB Gateway Endpoint prefix list | 443 | guard lock、sequence/failure state、lease sweepをEndpoint経由で参照/更新 |
-| Lambda④ SG | Secrets/Logs VPCE SG、DynamoDB Gateway Endpoint | 443 | UAT replay secret、対象台帳、構造化ログ。SQS/ESM control planeへの経路なし |
+| Lambda④ SG | Common DynamoDB Gateway Endpoint prefix list | 443 | replay対象台帳、GLOBAL/ROUTE53 gateをEndpoint経由で参照/更新 |
 | Prod ECS task SG | Prod ECR/Logs/Secrets VPCE SG | 443 | Image pull、PIIサニタイズ済みログ、DB/token verifier取得 |
 | UAT ECS task SG | UAT ECR/Logs/Secrets VPCE SG | 443 | Image pull、ログ、DB/token verifier取得 |
 | ECS B SG | RDS同環境SG | 5432 | DBアクセス |
@@ -50,18 +51,23 @@ Outboundは次の対応表だけを許可し、他の宛先へのegressは作ら
 |---|---|---:|---|
 | Service A task | Common execute-api VPCE SG、Prod ALB SG、Common Secrets Manager/ECR API/ECR DKR/Logs VPCE SG | 443 | UAT ALB/VPCEなし |
 | Service A task | Common S3 Gateway Endpoint managed prefix list | 443 | Fargate ECR image layer取得だけ |
+| Service A ALB SG | Service A task SG | 3000 | listener target/health check向けegress。target health portと一致 |
 | Lambda① | Prod ALB SG、Common SQS/Secrets Manager/AppConfigData/CloudWatch Logs VPCE SG | 443 | UAT向け経路なし。AppConfigはData Planeのみ |
 | Lambda① | Common DynamoDB Gateway Endpoint prefix list | 443 | route tableでEndpoint経由に固定 |
 | Lambda② | UAT ALB SG、Common SQS/Secrets Manager/AppConfigData/Lambda/CloudWatch Logs VPCE SG | 443 | Prod ALB向け経路なし |
 | Lambda② | Common DynamoDB Gateway Endpoint prefix list | 443 | route tableでEndpoint経由に固定 |
+| Lambda④ | UAT ALB SG、Common AppConfigData/Secrets Manager/CloudWatch Logs VPCE SG | 443 | manual replay先、実行ごとの`uatForwardingEnabled`取得、Secret、Logsだけ |
+| Lambda④ | Common DynamoDB Gateway Endpoint prefix list | 443 | MirrorFailureRecords/MirrorGroupBlocks/ROUTE53/GLOBALの必要rowだけ |
 | Lambda③ | Common execute-api VPCE SG、Prod ALB SG、CloudWatch Logs/Lambda VPCE SG | 443 | TLS検証付きhealth probe、Main ESM fail-closed停止だけ |
 | Lambda③ | Common DynamoDB Gateway Endpoint prefix list | 443 | Primary復旧hold-down状態をroute tableでEndpoint経由に固定 |
 | Lambda⑤ | Common SQS/Lambda/CloudWatch Logs VPCE SG | 443 | DLQ source/failure queue、allowlist ESM制御、ログだけ |
 | Lambda⑤ | Common DynamoDB Gateway Endpoint prefix list | 443 | guard lock/lease sweepをroute tableでEndpoint経由に固定 |
 | Prod ECS task | Prod RDS SG | 5432 | 同一環境DBのみ |
+| Prod ALB SG | Prod ECS task SG | 8080 | listener targetとhealth checkのegress。target health portと一致 |
 | Prod ECS task | Prod ECR API/ECR DKR/Logs/Secrets Manager VPCE SG | 443 | UAT/Common application endpointへ接続しない |
 | Prod ECS task | Prod S3 Gateway Endpoint managed prefix list | 443 | Fargate ECR image layer取得だけ |
 | UAT ECS task | UAT RDS SG | 5432 | 同一環境DBのみ |
+| UAT ALB SG | UAT ECS task SG | 8080 | listener targetとhealth checkのegress。target health portと一致 |
 | UAT ECS task | UAT ECR API/ECR DKR/Logs/Secrets Manager VPCE SG | 443 | Prod/Common application endpointへ接続しない |
 | UAT ECS task | UAT S3 Gateway Endpoint managed prefix list | 443 | Fargate ECR image layer取得だけ |
 

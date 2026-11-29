@@ -40,14 +40,14 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 | Private API Gateway | private ingress、method/path、resource policy、payload制限 | 5xx/timeoutは中継障害として監視 |
 | Lambda① | auth gate、prod同期転送、mask、AppConfig判定、failover gap gate/freshness読取、SQS送信、構造化ログ | 本番応答を優先。mask/SQS/route-control/failover gap gateの失敗または150秒超のstale stateはUATだけ抑止 |
 | SQS FIFO | UATバッファ、MessageGroup単位の順序、DLQ | UAT障害時も本番から隔離 |
-| Lambda② | UAT認証付与、HTTP分類/再試行、failover gate/freshness確認とMain ESM停止、failure queue、メトリクス | gate OPENまたは150秒超のstale stateではUAT I/Oなし・Main ESM停止。永久失敗を隔離。重複はDBで吸収 |
-| Lambda④ | 承認済みのfailure recordだけを同期replayし、UAT結果を台帳へ記録 | Lambda②/⑤と実行Roleを分離し、SQS受信/送信/削除やESM操作を許可しない |
+| Lambda② | UAT認証付与、論理リクエスト単位の永続HTTP試行枠予約（最大4回）、HTTP分類/再試行、failover gate/freshness確認とMain ESM停止、failure queue、メトリクス | 4枠消費後はSQS再配信でもUAT HTTPを行わず隔離保存だけを再試行。gate OPENまたは150秒超のstale stateではUAT I/Oなし・Main ESM停止。重複はDBで吸収 |
+| Lambda④ | 承認済みfailure recordだけを、最新AppConfigとROUTE53/GLOBAL gateを検証して同期replayし、UAT結果を台帳へ記録 | Lambda②/⑤と実行Roleを分離し、SQS受信/送信/削除やESM操作を許可しない。gate/settings不明・staleならreplayを拒否 |
 | Lambda③ | Primary/Secondary個別TLS probe、DynamoDB route-controlによる5分復帰hold-down、health metric発行 | probe/control-path/route-control障害時はPrimaryをUnhealthyに保つ。health-checker全体停止時にSecondary選択は保証できない。業務SQS/ESM操作や業務Secretを持たない |
 | Lambda⑤ | DLQ guard、stale lease sweep、main ESM停止、failure recordの永続化 | 共有DynamoDB lockで直列化し、DLQ itemのACK前にsourceAckReadyを確認。UAT/Prod APIへ直接接続しない |
 | Health-check failure queue | Scheduler delivery、Lambda③ probe、Lambda⑤ scheduled sweepの失敗eventを受けるStandard queue | 1件以上でCritical通知。自動DNS切替の代わりとは扱わない |
 | EventBridge Scheduler | 1分ごとにLambda③ probeとLambda⑤ stale lease sweepを起動。payloadへ`<aws.scheduler.scheduled-time>`を渡し、FlexibleTimeWindow OFF、delivery retryなし、event age 60秒 | Lambda async ageとの合算でscheduled eventのstale cutoffは150秒。failure queueとheartbeat alarmで起動/実行失敗を可視化 |
 | MirrorCircuitState | route単位のSQS enqueue circuit breaker、Global PII emergency latch、Route 53 Primary復帰hold-down、failover gap gateをDynamoDBで管理 | Lambda①のstate read障害はSQS登録をfail-closedにしてProd応答を継続。Lambda③のroute-control障害はPrimary healthをUnhealthyに保ちCritical通知。gap gateはoperatorだけが解除 |
-| MirrorFailureRecords | SQS送信失敗・DLQ guard時のマスキング済み再送envelope、HMAC requestId由来failureRecordId、failureDeliveryStateを14日保持 | raw PIIは保存せず、`sourceAckReady`とESM Disabledを確認してからsource/DLQを終端ACK |
+| MirrorFailureRecords | SQS送信失敗・DLQ guard時のマスキング済み再送envelope、HMAC requestId由来failureRecordId、failureDeliveryStateを14日保持。metadata 8 KiB以下、DynamoDB item 350 KiB以下 | raw PIIは保存せず、`sourceAckReady`とESM Disabledを確認してからsource/DLQを終端ACK |
 | Service B | 本番/UAT共通CRUD、認証、業務処理 | UAT障害はSQSへ滞留/隔離 |
 | RDS | 環境別に業務データとidempotencyを保持 | 共有禁止、公開禁止 |
 | AppConfig | routeごとのmirroring policyと運用flag | 取得/検証失敗はUAT転送停止 |
@@ -91,11 +91,13 @@ sequenceDiagram
     U-->>F: status/result
 ```
 
-Lambda①は認証後にProd同期HTTP、AppConfigの検証済みcache参照、mask準備を並行する。mirror準備は100ms deadlineを超えたらその要求のUAT連携を諦め、開始済みSDK requestをabortしてsettleまで待つ。Prodが2xxと有効ETagを返した場合だけ、Global PII emergency latchをキャッシュなし強整合Getで読み、sequenceを確定してSQSへ送る。gate read、状態更新、SendMessage、ENQUEUED確定を250ms absolute deadlineに含める。各AWS SDK clientは`maxAttempts=1`、network timeout/AbortSignalを設定し、処理結果を確定してから応答する。Prod 401/403/その他の失敗時はmirror準備結果を破棄しSQSへ送らない。未完了Promiseをhandler終了後へ残さない。SQS送信結果が不明、gate読取失敗、deadline超過ではUAT登録をfail-closedにして本番レスポンスを継続し、`SEND_PENDING`をconsumerがUATへ送らない。PII leakage pre-send verifierがraw保護値の残存を検出した場合はpayloadを送らず、`PiiLeakDetected`のみをEMFへ出し、Global latchをOpenにする。SQS送信が5回/60秒連続で失敗した場合はDynamoDBの`MirrorCircuitState`（PK=`route#<routeTemplate>`、Global行はPK=`GLOBAL`/SK=`CONTROL`）を条件付き更新して共有circuit breakerを30秒Openにする。状態ストアGet/Update失敗もSQSを停止しProd応答を継続する。cooldown後のHalf-Openは1実行だけを条件付き許可し、3回連続成功でClosed、失敗で再Openする。Global emergency latchはAppConfig cacheと別の強制拒否であり、operatorは二次措置としてmain queue policyのLambda① SendMessageをDenyし、UAT ALB ingressを拒否する。Prod成功後のSQS欠損はOutbox対象外のためbest-effortとし、Correlation ID単位で差分を可視化する。
+Lambda①は認証後にProd同期HTTP、AppConfigの検証済みcache参照、mask準備を並行する。mirror準備は100ms deadlineを超えたらその要求のUAT連携を諦め、開始済みSDK requestをabortしてsettleまで待つ。Prodが2xxと有効ETagを返した場合だけ、Global PII emergency latchをキャッシュなし強整合Getで読み、sequenceを確定してSQSへ送る。gate read、状態更新、SendMessage、ENQUEUED確定を250ms absolute deadlineに含める。各AWS SDK clientは`maxAttempts=1`、network timeout/AbortSignalを設定し、処理結果を確定してから応答する。Prod 401/403/その他の失敗時はmirror準備結果を破棄しSQSへ送らない。未完了Promiseをhandler終了後へ残さない。SQS送信結果が不明、gate読取失敗、deadline超過ではUAT登録をfail-closedにして本番レスポンスを継続し、`SEND_PENDING`をconsumerがUATへ送らない。PII leakage pre-send verifierがraw保護値の残存を検出した場合はpayloadを送らず、`PiiLeakDetected`のみをEMFへ出し、Global latchをOpenにする。SQS送信が5回/60秒連続で失敗した場合はDynamoDBの`MirrorCircuitState`（PK=`route#<METHOD>#<routeTemplate>`。許可値は`route#POST#/users`、`route#PUT#/users/:id`、`route#DELETE#/users/:id`。Global行はPK=`GLOBAL`/SK=`CONTROL`）を条件付き更新して共有circuit breakerを30秒Openにする。状態ストアGet/Update失敗もSQSを停止しProd応答を継続する。cooldown後のHalf-Openは1実行だけを条件付き許可し、3回連続成功でClosed、失敗で再Openする。Global emergency latchはAppConfig cacheと別の強制拒否であり、operatorは二次措置としてmain queue policyのLambda① SendMessageをDenyし、UAT ALB ingressを拒否する。Prod成功後のSQS欠損はOutbox対象外のためbest-effortとし、Correlation ID単位で差分を可視化する。
 
 ### 同期処理のtimeout budget
 
 Lambda①はAPI Gateway統合8秒に対して7秒で強制終了し、Prod同期HTTP timeoutは5秒とする。AppConfig検証済みcache/masking準備は100ms deadline、Prod成功後のfresh Global latch readからSQS ENQUEUED確定は250ms absolute deadline内に行う。合計deadlineとAPI Gateway応答余裕は性能試験で確認し、timeout/cancel後のHTTP/SQS/DynamoDB処理がhandler終了後に残らないことを要求する。Lambda①/②は各実行環境のmodule cacheにAppConfig Data Plane configuration tokenと検証済み設定を保持し、通常poll間隔30秒、最大staleness 60秒とする。cold startまたはsession失効時に`StartConfigurationSession`を1回だけ呼び、以後は`NextPollConfigurationToken`を使って`GetLatestConfiguration`を呼び、応答のtokenと`NextPollIntervalInSeconds`を保存する。next pollはAWS指定間隔を短縮しない。cacheが60秒を超える場合はAppConfigValid=falseとしてfail-closedする。TTL更新はsingle-flight lockで直列化し、token期限切れ時はnew sessionを確立する。取得/schema/version/期限検証失敗時はfail-closedでlast-known-goodを使わない。緊急PII latchはAppConfig cacheを経由せず、対象requestごとにDynamoDB強整合readを行う。
+
+Lambda②のsequence recordは`httpAttemptSlotsConsumed`を0〜4で永続保持する。各外向きUAT HTTP要求の直前に、processing leaseとfencing tokenが有効でcounterが4未満であることを条件に1枠を原子的に予約し、条件付き更新の結果が不明ならHTTPを送らない。Lambda実行の再配信やfailure record保存失敗後もcounterを戻さず、4枠消費後はUAT HTTPを呼ばず隔離記録の保存だけを再試行する。これにより、同一sequenceに対する通常処理の累積HTTP送信回数は最大4回となる。手動再送は別の承認済みreplay予算として記録し、通常試行上限を暗黙にリセットしない。
 
 ## 4. 障害系シーケンス
 

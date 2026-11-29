@@ -13,14 +13,14 @@
 | FR-003 | Private REST API Gatewayで汎用プロキシを提供する | 3 | HTTP method/path/query/許可ヘッダー/bodyを契約どおり転送 |
 | FR-004 | Lambda①は本番APIへ同期転送する | 3 | 本番レスポンスをサービスAへ返し、UAT応答を混入しない |
 | FR-005 | AppConfigでroute単位のミラーリングを制御する | 5 | 未登録/無効/取得・schema・version・期限検証失敗はUAT転送なし。AppConfig Data PlaneはIAM/TLSで認証し、last-known-goodは実行に使わない |
-| FR-006 | SQS FIFOでUAT転送を非同期化する | 4 | 同一MessageGroup内の順序、異なるGroupの並列性、マスキング済みpayloadの512KiB制限を確認 |
-| FR-007 | Lambda②はUATへ転送し、失敗を分類する | 4 | 408/425/429/500/502/503/504/ネットワークtimeoutは同じIdempotency-Key/bodyで最大4回試行する。処理後の応答喪失も同じkeyで再試行し、枯渇後は隔離して手動照会する。501/505を含むその他の4xx/5xxは再試行せず隔離 |
+| FR-006 | SQS FIFOでUAT転送を非同期化する | 4 | 同一MessageGroup内の順序、異なるGroupの並列性、本文+全属性340 KiB上限、failure record item 350 KiB上限を確認 |
+| FR-007 | Lambda②はUATへ転送し、失敗を分類する | 4 | 408/425/429/500/502/503/504/ネットワークtimeoutは同じIdempotency-Key/bodyで論理sequenceあたり累積最大4回試行する。送信前にDynamoDBへ試行枠を条件付き予約し、SQS再配信後も上限を引き継ぐ。枯渇後は隔離記録だけを再試行する。501/505を含むその他の4xx/5xxは再試行せず隔離 |
 | FR-008 | DLQ/failure queueから手動再送できる | 4/5 | 再送権限・監査・冪等性を確認 |
 | FR-009 | Lambda③がPrimary/Secondaryを個別監視する | 6 | 中継障害と本番障害を区別できる |
 | FR-010 | Route 53 Private Hosted ZoneでFailoverする | 6 | 同一DNS名のPrimary/Secondaryを切替え、RTOを実測 |
 | FR-011 | 構造化ログ・CloudWatch/SNS/Dashboardを提供する | 5 | Correlation IDで処理経路を追跡 |
 | FR-012 | Fault Injectionをハンズオン専用にする | 8 | 本番とは別の検証AWSアカウントのみで実行し、本番ARNへの操作はSCP/IAMで拒否。非認証・期限切れ起動不可 |
-| FR-013 | プロキシとミラー対象payloadのサイズを制限する | 3/4 | request body/eventは各4/5MiB以下で超過時はProd転送前に413。Prod response body/envelopeも各4/5MiB以下とし、契約違反は本文を含めず502で返してalarmする。SQS本文と全MessageAttributesの合計は512KiB以下。mirror上限超過はSQSへ送らずProd responseを維持する |
+| FR-013 | プロキシとミラー対象payloadのサイズを制限する | 3/4 | raw JSON request/response bodyは各2 MiB以下、request path+query 10 KiB以下、headers 8 KiB以下、serialized Lambda request/response envelopeは各5 MiB以下。超過requestはProd前413、Prod response超過はbodyなし502+alarm。SQS body+attributesは340 KiB以下、failure metadata込みDynamoDB itemは350 KiB以下。超過時はUATへ送らずProd応答を優先 |
 
 ## 3. 非機能要件
 
@@ -30,7 +30,7 @@
 | AV-002 | 欠損原因をCorrelation ID単位で識別 | Service B ProdはIdempotency-Key、Correlation ID、ingressPath、結果versionを業務更新と同一DB transactionで記録し、これをfailover期間のmutation完全性照合元とする。payloadやPIIを含まない。照合対象は最後のfresh probe以降の全mutationとし、Prod台帳をSQS sequence/sendおよびUAT outcomeへCorrelation ID単位で突合する。CloudWatch logsは補助証跡で完全性の正本にしない。Prod台帳はgate OPEN中は削除せず、close後90日保持する。これはTransactional Outboxや自動再送ではない。証跡欠落、未転送または結果不明があればUAT mirror停止を継続する |
 | AV-003 | UAT障害を本番へ波及させない | SQS、Lambda②Reserved/MaximumConcurrency、短い同期待ち時間 |
 | AV-004 | UAT重複を業務効果1回にする | 変更系ミラー対象はIdempotency-Key必須。UAT DBのUNIQUE制約と同一トランザクション。FIFOだけに依存しない |
-| AV-005 | transientのみ最大3 retry | 408/425/429/500/502/503/504/timeoutをtransientとし、同じIdempotency-Key/bodyによるLambda②内HTTP試行を初回含む最大4回、overall deadline 27秒。HTTP結果不明もこの上限内で再試行し、枯渇後は隔離して手動照会する。Main queueのunexpected handler errorは`maxReceiveCount=5`（初回を含む5配信後DLQ）で保護する。SQS receive countとHTTP試行回数を分離記録 |
+| AV-005 | transientのみ最大3 retry | 408/425/429/500/502/503/504/timeoutをtransientとし、同じIdempotency-Key/bodyによる論理sequence全体のHTTP試行を初回含む最大4回、overall deadline 27秒。`httpAttemptSlotsConsumed`を各HTTP要求の直前に永続・条件付き予約し、Lambda終了・SQS再配信・隔離記録保存失敗をまたいでも累積上限を超えない。HTTP結果不明も上限内で再試行し、枯渇後はUAT HTTPをせず隔離保存だけを再試行する。Main queueのunexpected handler errorは`maxReceiveCount=5`（初回を含む5配信後DLQ）で保護する。SQS receive countとHTTP試行回数を分離記録 |
 | PF-001 | 本番p95増加目標300ms以内 | ベースラインをPhase 1で計測し、同期本番転送とSQS登録待ちの寄与を別計測 |
 | PF-002 | UAT連携p95 5秒以内 | Lambda①受信時刻からUAT受信/完了までをCorrelation IDで測定 |
 | PF-003 | 同一リソース順序維持 | `MessageGroupId=resourceKey`とProd成功ETagの単調増加versionを使う。UATは署名済みsequence/versionをDB transactionで検証する。Service Aはミラー専用sequenceを送らない。順序契約のないrouteは対象外とする |

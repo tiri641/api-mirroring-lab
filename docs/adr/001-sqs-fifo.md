@@ -19,3 +19,4 @@ SQS FIFO + Lambda Event Source Mapping + DLQを採用する。MessageGroupIdは�
 
 FIFOの順序はキューへの登録順であり、Service Aの発生順やLambda①の並行実行順ではない。少数のGroupでは並列性が落ち、DLQ移動で後続順序が止まる可能性がある。失敗時は同一Groupを保留し、手動再送と業務影響を確認する。
 
+\n

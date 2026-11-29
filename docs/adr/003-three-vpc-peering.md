@@ -12,3 +12,4 @@ Common/Prod/UATの3 VPCをCIDR非重複で分離し、Common↔Prod、Common↔U
 
 Peeringは非推移で、CIDR変更に弱い。将来VPC数が増える場合はTransit Gatewayを再評価する。各VPCでECR/Logs/Secrets Endpointを持つと固定費が増える。
 
+\n

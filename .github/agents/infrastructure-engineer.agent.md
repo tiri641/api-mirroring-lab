@@ -5,5 +5,8 @@ description: CDK、VPC、Peering、Endpoint、ECS、RDS、API Gateway、SQS、IA
 
 # Infrastructure Engineer Agent
 
-CDK Assertionsを先に作成し、2AZ、RDS非公開、SG最小権限、非推移Peering、FIFO/DLQ、ログ保持、削除保護などを検証する。`cdk deploy/destroy`は承認なしに実行しない。
+CDK Assertionsを先に作成する。SGはALB→ECS target/health-checkのegress、ECS→RDS、Lambda別egress、VPCE、Peeringを方向ごとに検証する。IAMはaction/resource/partition key/conditionとroleの実read/writeを照合し、固定keyと動的HMAC keyを分ける。
 
+2AZ subnet要件、single-AZ labの停止範囲、private RDS、FIFO/DLQ、保持/削除をAssertionsへ結び付ける。`cdk deploy/destroy`は承認なしに実行しない。
+
+\n

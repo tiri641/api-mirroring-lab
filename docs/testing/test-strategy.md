@@ -28,7 +28,8 @@
 - 未認証は本番/UAT/SQSへ到達しない。
 - AppConfig取得失敗は本番継続・UAT停止。
 - mask失敗/SQS timeoutは本番レスポンスを保持し、fire-and-forgetしない。
-- 408/425/429/500/502/503/504/timeoutのみ4 HTTP試行、501/505を含むその他の4xx/5xxと400/401/403/404/412/415/422は即隔離。409はIdempotency-Key再利用時の異なるhashとして隔離し、同一hashは元の2xx/204と`Idempotency-Replayed: true`で返す。
+- 408/425/429/500/502/503/504/timeoutはsequence台帳の永続`httpAttemptSlotsConsumed`で論理リクエスト全体4 HTTP試行まで。各送信前に条件付きslot予約し、SQS再配信/record保存失敗後も超過しないことを統合テストと合成fault serverで確認する。枠消費後は隔離record保存だけを再試行する。501/505を含むその他の4xx/5xxと400/401/403/404/412/415/422は再試行しない。409はIdempotency-Key再利用時の異なるhashとして隔離し、同一hashは元の2xx/204と`Idempotency-Replayed: true`で返す。
+- Performance suiteはProd p95をdirect baseline / relay mirror off / mirror normal / UAT delay / queue backlog / UAT stoppedの各条件で独立計測し、UAT遅延や滞留の障害分離中もProd p95/error rateを比較する。
 - 同じIdempotency-Keyの再送でDB効果が1回。HMAC keyはproject epoch中固定し、in-place rotationは行わない。UAT idempotency rowは60日以上保持し、保証期間経過後の再利用は契約対象外とする。
 - 同一MessageGroupの順序、異なるGroupの並列。
 - `MirrorGroupBlocks`の条件付きblock、blocked後続の保全、先行再送成功後の監査付き解除、manual replay最大回数。
@@ -37,7 +38,7 @@
 - Route 53のPrimary/Secondaryの証明書、auth、contractが一致する。
 - DNS Firewallで各VPCの必要FQDN/CNAME chainだけが許可され、未許可名がblockされてもQNAMEが通常ログ・Alarmへ漏れない。Firewallのfail-closed挙動がProd依存DNSへ与える影響を分離検証する。
 - Primary route-control heartbeatが150秒より古い、欠落、不正、read失敗の場合はLambda①のenqueueとLambda②のUAT I/Oをfail-closedにし、Lambda② ESMを停止する。health-checker障害とDNS fallbackが同時に起きても順序を飛ばさない。
-- マスキング後のUTF-8 JSON本文とMessageAttributesの合計が512KiB境界で判定され、超過時にSQSへ送られない。
+- SQS本文+MessageAttributesは340 KiB、failure metadataは8 KiB、MirrorFailureRecords全itemは350 KiB以下であることを別々に境界試験する。上限超過/算出不能ではSQS送信やDDB保存をしない。
 
 Red/Greenの証跡には、テストファイル、実行コマンド、意図した失敗の出力、実装後の成功出力、commit SHA、coverageを記録する。失敗テストを削除・skipしてGreenにしてはならない。
 

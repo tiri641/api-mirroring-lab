@@ -7,11 +7,10 @@
   ],
   "apiContractDigest": null,
   "allowedRuntimeConfigPaths": [
-    "SERVICE_B_BASE_URL",
-    "SERVICE_B_AUTH_SECRET_ARN"
+    "SERVICE_B_BASE_URL"
   ],
   "freezeCommit": null,
   "files": [],
   "generatedAt": null,
-  "note": "Phase 1でService Aの直接連携とAPI契約を確認した後に生成する。freezeCommit/filesはコード変更禁止CIに使う。apiContractDigestはapiContractPathsを辞書順に並べ、各path UTF-8、NUL、raw file bytes、NULを連結した値のSHA-256とし、Markdown/OpenAPI両方の契約変更を検知する。"
+  "note": "Phase 1でService Aの直接連携とAPI契約を確認した後に生成する。freezeCommit/filesはコード変更禁止CIに使う。例外はSERVICE_B_BASE_URLのみで、承認済みの固定host allowlist内に限る。認証Secret ARNは凍結対象であり、値のrotationは同じARNのSecrets Manager version更新だけで行う。apiContractDigestはapiContractPathsを辞書順に並べ、各path UTF-8、NUL、raw file bytes、NULを連結した値のSHA-256とし、Markdown/OpenAPI両方の契約変更を検知する。"
 }

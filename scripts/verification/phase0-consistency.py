@@ -95,6 +95,9 @@ def check_tc_documents() -> None:
             f"missing={sorted(requirement_ids - set(trace_req_map))}, "
             f"unexpected={sorted(set(trace_req_map) - requirement_ids)}"
         )
+    for req in sorted(requirement_ids):
+        if not trace_req_map.get(req):
+            fail(f"{req} has no acceptance test in traceability")
 
     trace_tc_map: dict[str, set[str]] = {tc: set() for tc in expected_tcs}
     for req, tcs in trace_req_map.items():
@@ -117,6 +120,74 @@ def check_tc_documents() -> None:
     plan = (ROOT / "docs/plan/phase-0.md").read_text(encoding="utf-8")
     if "TC-001〜TC-037" not in plan:
         fail("Phase 9 gate must include TC-001〜TC-037")
+
+
+def check_cross_document_invariants() -> None:
+    api = (ROOT / "docs/design/api-proxy.md").read_text(encoding="utf-8")
+    sqs = (ROOT / "docs/design/sqs-message.md").read_text(encoding="utf-8")
+    retry = (ROOT / "docs/design/retry-observability.md").read_text(encoding="utf-8")
+    iam = (ROOT / "docs/design/iam-security.md").read_text(encoding="utf-8")
+    network = (ROOT / "docs/design/network-dns-tls.md").read_text(encoding="utf-8")
+    requirements = (ROOT / "docs/requirements/requirements.md").read_text(encoding="utf-8")
+    acceptance = (ROOT / "docs/testing/acceptance-tests.md").read_text(encoding="utf-8")
+    records = (ROOT / "docs/testing/test-case-records.md").read_text(encoding="utf-8")
+    strategy = (ROOT / "docs/testing/test-strategy.md").read_text(encoding="utf-8")
+    freeze = (ROOT / "docs/testing/service-a-freeze.template.json").read_text(encoding="utf-8")
+    cost = (ROOT / "docs/cost/estimate.md").read_text(encoding="utf-8")
+
+    for label, text in (("API proxy", api), ("SQS contract", sqs), ("requirements", requirements)):
+        if "350 KiB" not in text and "350 * 1024" not in text:
+            fail(f"{label} does not enforce the shared 350 KiB masked-message limit")
+    if "400 KB" not in retry and "400 KiB" not in retry and "400 * 1024" not in retry:
+        fail("retry design does not constrain failure-record items to the DynamoDB 400 KB limit")
+    if "httpAttemptSlotsConsumed" not in retry or "httpAttemptSlotsConsumed" not in records:
+        fail("cumulative HTTP-attempt slots must be persisted and covered by an acceptance record")
+    if "httpAttemptSlotsConsumed" not in requirements or "httpAttemptSlotsConsumed" not in strategy:
+        fail("retry slot contract must reach requirements and test strategy")
+    for tc in ("TC-009", "TC-010"):
+        row = next((line for line in records.splitlines() if line.startswith(f"| {tc} ")), "")
+        if "4" not in row or "再配信" not in row:
+            fail(f"{tc} must verify the cumulative retry cap across SQS redelivery")
+
+    lambda4 = next((line for line in iam.splitlines() if line.startswith("| Lambda④")), "")
+    for token in ("ROUTE53", "AppConfig Data Plane", "uatForwardingEnabled"):
+        if token not in lambda4:
+            fail(f"Lambda④ IAM contract is missing required replay gate: {token}")
+
+    for edge in (
+        "| Service A ALB SG | Service A task SG | 3000 |",
+        "| Prod ALB SG | Prod ECS task SG | 8080 |",
+        "| UAT ALB SG | UAT ECS task SG | 8080 |",
+    ):
+        if edge not in network:
+            fail(f"network design is missing ALB target egress: {edge}")
+
+    if "2 MiB" not in api or "5 MiB" not in api:
+        fail("API proxy limits must include a 2 MiB raw-body cap and a 5 MiB serialized-event cap")
+    tc037 = next((line for line in records.splitlines() if line.startswith("| TC-037")), "")
+    if "escape" not in tc037.lower() or "2 MiB" not in tc037:
+        fail("TC-037 must cover JSON escaping at the 2 MiB request boundary")
+
+    if "SERVICE_B_AUTH_SECRET_ARN" in freeze:
+        fail("Service A freeze exceptions must not allow changing the authentication Secret ARN")
+
+    tc004 = next((line for line in acceptance.splitlines() if line.startswith("| TC-004")), "")
+    for scenario in ("mirror有効", "UAT遅延", "queue滞留"):
+        if scenario not in tc004:
+            fail(f"TC-004 does not measure production performance under {scenario}")
+    tc017 = next((line for line in acceptance.splitlines() if line.startswith("| TC-017")), "")
+    for token in ("0/1 breach", "2/3", "3/3"):
+        if token not in tc017:
+            fail(f"TC-017 must state unambiguous 3-period alarm outcomes: {token}")
+    tc021 = next((line for line in records.splitlines() if line.startswith("| TC-021")), "")
+    for token in ("1秒間隔", "最大連続gap", "失敗数"):
+        if token not in tc021:
+            fail(f"TC-021 does not measure planned interruption: {token}")
+
+    if "AWS管理キーを標準とし、Customer managed KMS keyは採用しない" not in cost:
+        fail("cost estimate must state the encryption-key pricing assumption")
+    if "Gitleaks workflow" not in (ROOT / "docs/reviews/pr-1-review.md").read_text(encoding="utf-8"):
+        fail("review record must distinguish secret-scan workflow presence from execution evidence")
 
 
 def check_markdown() -> None:
@@ -165,13 +236,14 @@ def check_secret_scan_workflow() -> None:
 
 def main() -> int:
     check_tc_documents()
+    check_cross_document_invariants()
     check_markdown()
     check_secret_scan_workflow()
     if ERRORS:
         for error in ERRORS:
             print(f"ERROR: {error}")
         return 1
-    print("Phase 0 static checks passed: 37 TC rows, requirement traceability, local Markdown links/fences, secret-scan policy.")
+    print("Phase 0 static checks passed: 37 TC rows, requirement coverage, design invariants, local Markdown links/fences, secret-scan policy.")
     return 0
 
 

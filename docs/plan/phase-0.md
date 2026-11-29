@@ -6,11 +6,12 @@
 
 ## 現在の作業
 
-- 6役の同一SHAレビューで検出したHigh/Mediumを、設計・IAM・Runbook・受入条件・コスト・CI secret scanへ横断反映中。Phase 0作業ブランチのHEADはレビュー済みsnapshot `0ade584`で、現在の差分は未commit。
-- AWS公式仕様を根拠に値を確定し、設計の正本から受入台帳・個別記録・Runbook・トレーサビリティ・整合性表へ横断照合する。今回の追補でTC-037を追加する。
-- `python3 scripts/verification/phase0-consistency.py`でTC/要件集合、未実施状態、ローカル文書リンク/コードフェンス、secret-scan CI前提を機械確認する。
-- 静的整合性確認後、新しい固定commitの完全な差分を独立6役へ再レビュー依頼する。レビュー対象SHA、担当範囲、指摘、処置、再レビューSHAを記録し、前回指摘だけでなくdiff全体を再点検する。
-- Critical/Highがなく、残すMediumに明示的な処置/残存リスクがあること、実施していない試験が未実施と記録されていることを確認後、既存PR #1を更新し、依頼済みのPR mergeまで確認する。
+- 2026-11-29時点のレビュー対象snapshot `8d1ec26a471c23de848d4d211ad7f5d527068d15` を、Architect、Security/機密情報、SRE、Cost、Code、QAの6役が同じbase `557fd0d6ea295ae2c1826c0ef7887feb59643499` からの全差分でレビューした。結果はCritical 0、High 4（重複を除く）、Medium 9、Low 3。詳細と各指摘の処置はレビュー記録へ記載する。
+- 指摘を修正する。主な対象は、SQS/DynamoDB共通payload上限、Lambda②の再配信をまたぐ累積HTTP試行上限、Lambda④の手動再送gate/IAM/AppConfig、ALB→ECSのSG egress、Lambda proxy eventのJSON再エスケープを考慮したサイズ上限、Service A freeze例外、RTO/性能/アラーム受入条件である。
+- レビューの抜けを防ぐため、整合性表を実装可能な不変条件台帳として拡張し、静的チェッカーに条件間の上限・権限・テスト対応を追加する。現在のチェッカーは要件/TCの集合、未実施状態、リンク/コードフェンス等を確認するが、動的IAMキー、クロス配送retry、永続化item上限、ALB egress、受入基準の意味までは検証していなかった。
+- `.github/agents/README.md`と役割別契約を今回の見落としに合わせて更新する。全役が同じ48ファイルを重複精読するのではなく、同じ不変条件台帳から担当範囲と隣接契約を割り当て、Cost等の専門レビューは変更範囲に応じて起動する。指摘は行・発生条件・影響・修正案・関連契約/TCを必須にし、レビュー中の差分を固定する。
+- 文書修正後に静的チェッカー、Markdown diff、secret-scan workflow YAMLを確認する。レビュー対象SHA、役割、Critical/High/Medium/Low、対応、再レビュー結果を記録し、全差分を独立レビューする。レビュー中は差分を固定し、変更後は影響役へ新SHAで再レビューを依頼する。
+- Critical/High 0、Mediumを修正または理由付きで解消、Lowを処置、実施していないテストを未実施と記録した後、既存PR #1を更新し、依頼済みのPR mergeまで確認する。
 - Phase 1実装、AWSリソース作成、AWS上の負荷/障害試験は行わない。
 
 ## 完了条件

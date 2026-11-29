@@ -7,26 +7,26 @@
 | ID | 検証内容 | 要件 | 状態 | 証跡/課題 |
 |---|---|---|---|---|
 | TC-001 | 本番とUATへの正常API連携 | FR-001/FR-003/FR-004/FR-006/CT-001 | 未実施 | Phase 1でdirect CRUDを確認してService A freeze manifest/digestを記録後、Phase 4で同じService Aからrelay/UAT CRUDを確認 |
-| TC-002 | 中継障害時5分以内復旧 | AV-001/FR-010 | 未実施 | 障害注入からSecondary経由の最初の認証付きHTTP 200までをRTOとする。連続3回200は別の安定確認。共通health pathが稼働するlab条件で実測し、body/ID/tokenは保存しない |
+| TC-002 | 中継障害時5分以内復旧 | AV-001/FR-010 | 未実施 | freeze済みService A artifactから通常のUI/API呼出しを継続し、障害注入からその呼出しを通じた最初の認証付きHTTP 200までをRTOとする。既存keep-alive接続、接続失敗後の既存client動作、新規接続のDNS再解決を観測し、clientへ新しいretryを追加しない。連続3回200は別の安定確認。共通health pathが稼働するlab条件で実測し、body/ID/tokenは保存しない |
 | TC-003 | UAT障害時本番継続 | FR-004/AV-003 | 未実施 | Phase 8。UAT停止、ESM guard、UAT ALB拒否でもProd継続 |
-| TC-004 | 本番p95増加 | PF-001 | 未実施 | 2分warm-up後、同一payload/負荷でdirect/relay各1,000 request以上を計測。p50/p95/p99/平均/throughput/error rateを比較。各側1,000未満は評価不能 |
+| TC-004 | 本番p95増加 | PF-001 | 未実施 | 2分warm-up後、direct baseline、relay mirror無効、mirror有効の通常UAT、UAT遅延、queue滞留、UAT停止を各1,000 request以上同一payload/負荷で比較。各runのProd p50/p95/p99/平均/throughput/error rateを記録し、baselineとの差を判定。UAT側の遅延とは分け、Prod p95増加<=300msを暫定判定値とする。各run 1,000未満は評価不能 |
 | TC-005 | UAT遅延p95<=5秒 | PF-002 | 未実施 | Lambda①受信からUAT API受信までを同一Correlation IDで記録。正常負荷の5分窓でsample 100件以上、各窓p95<=5秒。100件未満は評価不能、retry/障害窓と分離 |
 | TC-006 | Correlation IDで原因特定 | AV-002/FR-011 | 未実施 | relay internal、mask、SQS enqueue、SQS receive、Lambda② handler、UAT network、UAT app/DB、intentional stop、failover directを個別誘発し、errorType/CloudTrail/queue/DB/ingressPathの証跡で原因を1つに分類 |
 | TC-007 | 同一resource順序と処理期限 | FR-006/PF-003/QA-001 | 未実施 | Lambda① timeout 7秒/lease 15秒、Lambda② timeout 30秒/lease 35秒、Main visibility 180秒を照合。完了順逆転、SendMessage結果不明、sequence gap、DLQ guardを試し順序維持またはfail-closedを確認 |
 | TC-008 | 重複冪等性 | AV-004/QA-001 | 未実施 | DB transaction内の同一Idempotency-Key retry、処理後response loss、5分超再送、60日保持を確認。業務効果1回、in-place HMAC key rotationなし |
-| TC-009 | transient retry | FR-007/AV-005 | 未実施 | Lambda② timeout 30秒、Main visibility 180秒、redrive `maxReceiveCount=5`（初回込み）を照合。408/425/429/500/502/503/504/送信前timeout/処理後response lossを分ける。同じkey/bodyで最大4 HTTP試行、枯渇後unknownをfailure queueへ隔離。501/505等は再試行せず、SQS受信回数とHTTP試行を別計数 |
-| TC-010 | permanent隔離 | FR-007/AV-005 | 未実施 | failureTypeごとの分類、failure record保存・queue send・結果不明時の非ACKを検証。source ACKはsourceAckReady後のみ |
+| TC-009 | transient retry | FR-007/AV-005 | 未実施 | HTTP試行総数は永続sequence counterで論理リクエスト全体4回まで。Lambda② timeout 30秒、Main visibility 180秒、redrive `maxReceiveCount=5`（初回込み）を照合。408/425/429/500/502/503/504/送信前timeout/処理後response lossを分け、SQS再配信をまたぐ累積上限、同じkey/body、HTTP予約後crash時に枠を返さないことを確認。枯渇後unknownはfailure queueへ隔離。501/505等は再試行せず、SQS受信回数とHTTP試行を別計数 |
+| TC-010 | permanent隔離 | FR-007/AV-005 | 未実施 | failureTypeごとの分類、failure record保存・queue send・結果不明時の非ACKを検証。4 HTTP試行後にfailure record保存を継続失敗させてSQS再配信を起こし、追加UAT HTTPが0回のまま隔離保存だけを再試行することを確認。source ACKはsourceAckReady後のみ |
 | TC-011 | DLQアラート | FR-011/OP-001 | 未実施 | DLQ 1件でWarningとRunbook遷移。guard失敗・本番API停止は別のCritical routeへ、Info事象へ誤分類されないことを確認 |
 | TC-012 | UAT負荷制御 | FR-006/FR-007/PF-004 | 未実施 | batch size 1、MaximumConcurrency=2、同一Group直列・異なるGroup並列、滞留/age監視、非破棄を確認 |
 | TC-013 | PII masking | SE-001 | 未実施 | Authorizationと非秘密の合成credential markerがSQS本文/属性、DLQ、failure envelope、ログにないことを確認。phoneは`m_[a-z2-7]{26}`（prefix込み28文字）、決定的で128 HMAC bitを保持。値や実Secretを証跡へ保存しない |
 | TC-014 | masking/AppConfig failure分離 | FR-005/AV-003/SE-001/OP-003 | 未実施 | warm cacheへ有効設定を読ませた後、取得/schema/version/expiryの各refresh失敗でLKGを使わず、Prod応答継続・SQS 0件を確認。独自署名要件なし |
-| TC-015 | auth credential分離 | SE-002 | 未実施 | ECS execution/task role分離、Lambda①〜⑤各Role、Prod/UAT Secret分離、Lambda②/④ Global latch strong read、Lambda④再送停止、Prod Bearer rotationを確認 |
+| TC-015 | auth credential分離 | SE-002 | 未実施 | ECS execution/task role分離、Lambda①〜⑤各Role、Prod/UAT Secret分離、Lambda① finite route LeadingKeysとdynamic Group table action境界、Lambda④ AppConfig/ROUTE53/GLOBAL replay gate権限、Prod Bearer rotationを確認 |
 | TC-016 | 機密ログ防止 | SE-003 | 未実施 | Service A Next.js、API Gateway、Lambda、Service B、ALB各sinkでPII path/query、Authorization、body/response、URL、例外文を除外 |
-| TC-017 | 重要度別アラート | FR-011/OP-001 | 未実施 | p95は5分period、sample>=10、>5秒、3 period中2 datapointでWarning。0/1/2違反は通知なし、2/3で通知。10未満はNoData |
+| TC-017 | 重要度別アラート | FR-011/OP-001 | 未実施 | p95は5分period、sample>=10、>5秒、3 period中2 datapointでWarning。0/1 breachは非通知、2/3または3/3 breachで通知。sample<10はNoDataとして判定対象外 |
 | TC-018 | deploy rollback | OP-002 | 未実施 | ECS Circuit Breakerと旧task definition、Lambda Aliasを旧Version 100%へ復旧。Actions途中停止後の同一workflow再実行とIaC drift確認 |
 | TC-019 | mirroring停止 | FR-005/OP-003 | 未実施 | UAT maintenanceはESM停止後にin-flightを完了し、enqueue継続。緊急PII疑いはenqueue/forward双方を遮断 |
 | TC-020 | mirroring再開 | FR-005/OP-003 | 未実施 | gate/latch、queue/DLQ/sequence状態と設定伝播を確認し、ESMを最後に段階再開。未転送gap中は再開しない |
-| TC-021 | 移行/切戻し | MG-001 | 未実施 | no downtime目標 |
+| TC-021 | 移行/切戻し | MG-001 | 未実施 | freeze済みService A artifactの既存UI/API呼出しをPlaywrightから1秒間隔で繰り返し、通常のkeep-alive再利用を含めDNSをrelayへ切替/切戻しする。失敗数と最大連続gapを計測し、0失敗を目標とする。テスト専用retryは追加せず、測定分解能1秒・Route 53/DNS/client cacheのため保証値とは扱わない |
 | TC-022 | cost/delete | CO-001 | 未実施 | 月1回8hと毎日8hを分離。RDS snapshot+delete/restore案と7日後の自動再起動を含め、PrivateLink・execute-api VPCE・DNS Firewall・残存課金を照合 |
 | TC-023 | UAT CRUD業務結果 | QA-001 | 未実施 | CRUD登録/更新/削除、PostgreSQL transaction rollback、外部副作用なしを業務データで確認 |
 | TC-024 | Service A不変 | CT-001 | 未実施 | freeze manifestのsource treeとMarkdown/OpenAPI両契約digestをCIで照合。許可済み接続先設定以外のsource差分を検知 |
@@ -34,15 +34,15 @@
 | TC-026 | 未変更failoverと復旧安定化 | FR-010/AV-001/AV-002/CT-001 | 未実施 | RTOは最初の認証付きHTTP 200。state write失敗時のGlobal pause/ESM代替、全制御失敗の不確実性通知、Prod mutation突合、gate close禁止条件を検証 |
 | TC-027 | failover auth互換性 | SE-002 | 未実施 | TLS/Bearerを保護された非破壊APIで確認。valid token成功、synthetic invalid tokenはRelay/direct双方で401/403。公開/healthは認証確認に使わない |
 | TC-028 | Fault Injectionの本番隔離 | FR-012 | 未実施 | 専用検証アカウント、allowlist/SCP/IAM Deny/CloudTrail。未認証、期限切れ、対象外ARNの各起動要求が拒否され、event/変更が発生しないことを確認 |
-| TC-029 | failure queue手動再送 | FR-008/PF-003 | 未実施 | 未完了sequenceはLambda④専用Roleで再送。各failureRecordの3回目は許可、4回目は拒否し監査する。Group再開roundも3回まで。COMPLETEは業務結果照合後`RESOLVED_NO_REPLAY`とし再送しない。後続あり/不明は拒否。Lambda④にSQS/ESM権限なし |
-| TC-030 | SQS payload上限 | FR-006/FR-013 | 未実施 | AWS SDK `SendMessage`入力単位でUTF-8 JSON本文とMessageAttributes（属性名、型、String/NumberのUTF-8値、Binary raw bytes）の合計を測定。属性だけの超過も含め512KiB境界と512KiB+1を確認。超過時はSQS送信0回、sanitized size error、Prod応答維持。SQS 1MiB制限内 |
+| TC-029 | failure queue手動再送 | FR-008/PF-003 | 未実施 | 未完了sequenceはLambda④専用Roleで再送。各failureRecordの3回目は許可、4回目は拒否し監査する。AppConfig無効/read失敗、ROUTE53 gate OPEN/stale、GLOBAL pause/PII latch時は再送拒否。Group再開roundも3回まで。COMPLETEは業務結果照合後`RESOLVED_NO_REPLAY`とし再送しない。後続あり/不明は拒否。Lambda④にSQS/ESM権限なし |
+| TC-030 | SQS payload上限 | FR-006/FR-013 | 未実施 | AWS SDK `SendMessage`入力単位でUTF-8 JSON本文とMessageAttributesの合計を測定。340 KiB/340 KiB+1、attribute-only超過、failure metadata 8 KiB境界、MirrorFailureRecords全item 350 KiB/350 KiB+1を個別確認。上限超過・算出不能時はSQS送信0回、PIIを含まないsize error、Prod応答維持。DynamoDB 400 KB item制限に50 KiB以上余裕 |
 | TC-031 | 本番/UAT同一イメージ昇格 | FR-002/OP-002 | 未実施 | ECR image digestと両ECS task definitionのdigest一致、環境設定・Secret分離を確認し、digest・実行時刻・証跡を記録 |
 | TC-032 | PII pre-send leak detectorと緊急遮断 | FR-005/SE-001/OP-001/OP-003 | 未実施 | synthetic sentinelをmasked envelopeに残す故障を注入し、SendMessageなし、値を含まない`PiiLeakDetected`、Global latch open、以後のLambda① enqueue拒否、queue policy/UAT ingressの二次遮断を確認 |
 | TC-033 | 緊急latch read障害のfail-closed | AV-003/SE-001 | 未実施 | DynamoDB Global latch readをtimeout/denyし、Prod応答は継続、SQS登録/UAT転送は0件、原因metric/logにSecret/PIIがないことを確認 |
 | TC-034 | Failover health-checker自身の障害 | FR-009/FR-011/AV-001/OP-001 | 未実施 | Relay-only/Prod-only/両方の障害を分離し、route-state更新失敗時のGlobal pause/ESM、全停止失敗時のCritical不確実性、metric/Alarm/DNS動作を検証 |
 | TC-035 | health-checker障害時の承認DNS fallback | FR-010/AV-001/SE-002/OP-002 | 未実施 | CDK outputに固定されたProd ALB DNSName/HostedZoneIdだけを使う。改ざんtargetはRoute 53呼出し前に拒否し、Alias pairをatomic変更/復元、INSYNC、認証付きAPI、approval/CloudTrailを確認 |
 | TC-036 | DNS Firewall allowlistと監視 | SE-004/SE-003/CO-001 | 未実施 | exact FQDN/CNAME allowlist、5分1-block Warning、10-block 3/5-period Critical、missing log heartbeat別監視、費用前提を検証 |
-| TC-037 | API/Lambda payload境界 | FR-013/AV-003 | 未実施 | 4MiB raw request/response、5MiB Lambda envelopeの境界と+1 byte、request超過時413、Prod response超過時sanitized 502、binary非対応を確認 |
+| TC-037 | API/Lambda payload境界 | FR-013/AV-003 | 未実施 | Escape-heavy JSONを含むraw request 2 MiB/2 MiB+1と、serialized Lambda event/proxy envelope 5 MiB/5 MiB+1を境界試験。2 MiB超requestはProd送信前413、Prod response/envelope超過はProd処理後にbodyなしsanitized 502。bodyをlogせずbinary非対応を確認 |
 
 ## 記録フォーマット
 
