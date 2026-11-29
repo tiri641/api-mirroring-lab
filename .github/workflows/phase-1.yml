@@ -1,0 +1,130 @@
+name: Phase 1 checks
+
+on:
+  pull_request:
+  push:
+    branches: [main, 'feat/**']
+
+permissions:
+  contents: read
+
+jobs:
+  applications:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [service-a, service-b]
+    defaults:
+      run:
+        working-directory: apps/${{ matrix.app }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - run: npm ci
+      - run: npm run lint
+      - run: npm run format:check
+      - run: npm run typecheck
+      - run: npm run test:coverage
+      - run: npm run build
+        if: matrix.app == 'service-a'
+      - run: npm audit --audit-level=high
+      - run: docker build -t phase1-${{ matrix.app }} .
+
+  design-regression:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - run: python3 -m unittest discover -s scripts/verification -p 'test_*.py'
+      - run: python3 scripts/verification/phase0-consistency.py
+
+  service-a-freeze:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Verify against the protected base
+        shell: bash
+        run: |
+          set -euo pipefail
+          git fetch --no-tags origin main:refs/remotes/origin/main
+          trusted_dir="$(mktemp -d)"
+          if git cat-file -e origin/main:docs/testing/service-a-freeze.json 2>/dev/null; then
+            git show origin/main:docs/testing/service-a-freeze.json > "$trusted_dir/manifest.json"
+            git show origin/main:scripts/verification/service_a_manifest.py > "$trusted_dir/service_a_manifest.py"
+            git show origin/main:scripts/verification/service_a_freeze.py > "$trusted_dir/service_a_freeze.py"
+            checker="$trusted_dir/service_a_manifest.py"
+            bootstrap=()
+          else
+            git show origin/main:docs/testing/service-a-freeze.template.json > "$trusted_dir/manifest.json"
+            checker=scripts/verification/service_a_manifest.py
+            bootstrap=(--bootstrap)
+          fi
+          python3 "$checker" verify --root . --trusted-manifest "$trusted_dir/manifest.json" --candidate-manifest docs/testing/service-a-freeze.json --endpoint https://api.example.internal "${bootstrap[@]}"
+
+  browser-e2e:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - name: Prepare ephemeral local credentials
+        shell: bash
+        run: |
+          token="$(openssl rand -hex 32)"
+          password="$(openssl rand -hex 24)"
+          hash_key="$(openssl rand -hex 32)"
+          echo "::add-mask::$token"
+          echo "::add-mask::$password"
+          echo "::add-mask::$hash_key"
+          {
+            echo "SERVICE_B_TOKEN=$token"
+            echo "SERVICE_B_TOKEN_SHA256=$(printf %s "$token" | sha256sum | cut -d' ' -f1)"
+            echo "POSTGRES_PASSWORD=$password"
+            echo "DATABASE_URL=postgresql://lab:$password@postgres:5432/lab"
+            echo "IDEMPOTENCY_HASH_KEY=$hash_key"
+          } >> "$GITHUB_ENV"
+      - run: docker compose up --build -d
+      - name: Wait for applications
+        run: |
+          for i in $(seq 1 90); do
+            if curl --silent --fail http://127.0.0.1:3001/health >/dev/null && curl --silent --fail http://127.0.0.1:3000/ >/dev/null; then exit 0; fi
+            sleep 2
+          done
+          exit 1
+      - run: npm ci
+        working-directory: tests/e2e
+      - run: npx playwright install --with-deps chromium
+        working-directory: tests/e2e
+      - run: npm test
+        working-directory: tests/e2e
+      - run: docker compose down -v
+        if: always()
+
+  postgres-integration:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+      - run: npm ci
+        working-directory: apps/service-b
+      - name: Run integration tests against an isolated database
+        working-directory: apps/service-b
+        shell: bash
+        run: |
+          export POSTGRES_PASSWORD="$(openssl rand -hex 24)"
+          echo "::add-mask::$POSTGRES_PASSWORD"
+          docker run -d --name phase1-test-db -p 127.0.0.1:5432:5432 -e POSTGRES_PASSWORD -e POSTGRES_USER=lab -e POSTGRES_DB=lab postgres:17-alpine >/dev/null
+          trap 'docker rm -f phase1-test-db >/dev/null' EXIT
+          for i in $(seq 1 60); do
+            if docker exec phase1-test-db pg_isready -U lab -d lab >/dev/null; then break; fi
+            sleep 1
+          done
+          export DATABASE_URL="postgresql://lab:$POSTGRES_PASSWORD@127.0.0.1:5432/lab"
+          npm run test:integration

@@ -1,0 +1,43 @@
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: lab
+      POSTGRES_USER: lab
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?Set a local-only PostgreSQL password}
+    volumes:
+      - postgres-data:/var/lib/postgresql/data
+      - ./apps/service-b/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lab -d lab"]
+      interval: 2s
+      timeout: 3s
+      retries: 30
+
+  service-b:
+    build: ./apps/service-b
+    environment:
+      PORT: '3001'
+      DATABASE_URL: ${DATABASE_URL:?Set DATABASE_URL using host postgres}
+      SERVICE_B_TOKEN_SHA256: ${SERVICE_B_TOKEN_SHA256:?Set the SHA-256 verifier}
+      IDEMPOTENCY_HASH_KEY: ${IDEMPOTENCY_HASH_KEY:?Set a local-only hash key}
+    depends_on:
+      postgres:
+        condition: service_healthy
+    ports:
+      - '127.0.0.1:3001:3001'
+
+  service-a:
+    build: ./apps/service-a
+    command: npm run dev
+    environment:
+      NODE_ENV: development
+      SERVICE_B_BASE_URL: http://service-b:3001
+      SERVICE_B_TOKEN: ${SERVICE_B_TOKEN:?Set a local-only Bearer token}
+    depends_on:
+      - service-b
+    ports:
+      - '127.0.0.1:3000:3000'
+
+volumes:
+  postgres-data:

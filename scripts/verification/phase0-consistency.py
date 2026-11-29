@@ -234,6 +234,8 @@ def check_invariant_registry() -> None:
         "INV-ENCRYPTION-COST",
         "INV-TRACEABILITY",
         "INV-REVIEW-SNAPSHOT",
+        "INV-PHASE1-DIRECT",
+        "INV-PHASE1-TRANSACTION",
     }
     for missing in sorted(expected_ids - set(registry)):
         fail(f"invariant registry must include {missing}")
@@ -314,6 +316,18 @@ def check_invariant_registry() -> None:
         "INV-REVIEW-SNAPSHOT": (
             "./pr-1-review.md",
             "../../scripts/verification/phase0-consistency.py",
+        ),
+        "INV-PHASE1-DIRECT": (
+            "../api/service-b-v1.openapi.yaml",
+            "../architecture/basic-design.md",
+            "../plan/phase-1.md",
+            "../testing/phase-1-record.md",
+        ),
+        "INV-PHASE1-TRANSACTION": (
+            "../api/service-b-contract.md",
+            "../api/service-b-v1.openapi.yaml",
+            "../plan/phase-1.md",
+            "../testing/phase-1-record.md",
         ),
     }
     checker_source = Path(__file__).read_text(encoding="utf-8")

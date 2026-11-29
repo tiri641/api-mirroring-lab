@@ -1,0 +1,29 @@
+{
+  "name": "@lab/service-b",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "start": "node src/server.ts",
+    "test": "node --test test/*.test.ts",
+    "test:integration": "node --test test/postgres.integration.ts",
+    "typecheck": "tsc --noEmit",
+    "lint": "eslint .",
+    "format:check": "prettier --check .",
+    "format": "prettier --write .",
+    "test:coverage": "node --experimental-test-coverage --test --test-coverage-exclude=\"test/**\" test/*.test.ts"
+  },
+  "dependencies": {
+    "canonicalize": "^2.1.0",
+    "pg": "^8.13.1"
+  },
+  "devDependencies": {
+    "@eslint/js": "^10.0.1",
+    "@types/node": "^24.0.0",
+    "@types/pg": "^8.11.11",
+    "eslint": "^10.16.0",
+    "prettier": "^3.10.1",
+    "typescript": "^5.8.3",
+    "typescript-eslint": "^8.74.0"
+  }
+}

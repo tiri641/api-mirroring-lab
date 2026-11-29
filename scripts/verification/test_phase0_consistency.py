@@ -121,6 +121,21 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
             "invariant registry must include INV-RETRY-BUDGET",
         )
 
+    def test_phase1_registry_entries_cannot_be_dropped(self) -> None:
+        for invariant in ("INV-PHASE1-DIRECT", "INV-PHASE1-TRANSACTION"):
+            with self.subTest(invariant=invariant):
+                self.mutate_once(
+                    "docs/reviews/phase-0-consistency-matrix.md",
+                    f"| {invariant} |", f"| {invariant}-REMOVED |",
+                )
+                code, output = self.run_checker()
+                self.assertNotEqual(code, 0, output)
+                self.assertIn(f"invariant registry must include {invariant}", output)
+                self.mutate_once(
+                    "docs/reviews/phase-0-consistency-matrix.md",
+                    f"| {invariant}-REMOVED |", f"| {invariant} |",
+                )
+
     def test_replay_acceptance_covers_quiescence_and_target_version(self) -> None:
         self.assert_mutation_rejected(
             "docs/testing/test-case-records.md",
