@@ -1,0 +1,33 @@
+# Local secrets and credentials
+.env
+.env.*
+!.env.example
+.envrc
+.secrets/
+*.secrets
+*.tfvars
+*.pem
+*.key
+*.p12
+*.pfx
+*.jks
+credentials*
+secrets.*
+*.secret
+*.credentials
+.npmrc
+.aws/
+
+# Generated application and infrastructure artifacts
+node_modules/
+dist/
+coverage/
+cdk.out/
+.next/
+.docker/
+*.log
+
+# Local tooling and OS files
+.DS_Store
+.idea/
+.vscode/

@@ -1,0 +1,412 @@
+openapi: 3.1.0
+info:
+  title: Service B User API
+  version: 1.0.0
+  description: >-
+    Service AがPhase 1で直接利用する通常のProd API契約。Service Aは中継用headerを
+    送信しない。公開schemaはProdのUUID v4 IDだけを表す。UAT内部のopaque ID拡張は
+    X-Mirror-Lease条件と合わせてservice-b-contract.mdで定義し、この公開schemaへ混ぜない。
+    設計・契約試験の基準であり、未実装のAPIを実装済みとは示さない。
+servers:
+  - url: https://api.example.internal
+security:
+  - bearerAuth: []
+paths:
+  /users:
+    get:
+      operationId: listUsers
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: User list
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [items]
+                properties:
+                  items:
+                    type: array
+                    items:
+                      $ref: '#/components/schemas/UserRecord'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        default:
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: createUser
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserCreate'
+      responses:
+        '201':
+          description: User created
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MutationOutcome'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/InternalError'
+  /users/{id}:
+    parameters:
+      - $ref: '#/components/parameters/UserId'
+    get:
+      operationId: getUser
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+      responses:
+        '200':
+          description: User and current resource version
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserRecord'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        default:
+          $ref: '#/components/responses/InternalError'
+    put:
+      operationId: updateUser
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UserUpdate'
+      responses:
+        '200':
+          description: User updated
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MutationOutcome'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/ValidationError'
+        default:
+          $ref: '#/components/responses/InternalError'
+    delete:
+      operationId: deleteUser
+      parameters:
+        - $ref: '#/components/parameters/RequestId'
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - $ref: '#/components/parameters/IfMatch'
+      responses:
+        '204':
+          description: User deleted; ETag is the new tombstone version
+          headers:
+            ETag:
+              $ref: '#/components/headers/ETag'
+            Idempotency-Replayed:
+              $ref: '#/components/headers/IdempotencyReplayed'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '412':
+          $ref: '#/components/responses/PreconditionFailed'
+        default:
+          $ref: '#/components/responses/InternalError'
+  /health:
+    get:
+      operationId: readiness
+      security: []
+      description: Side-effect-free readiness check; returns no dependency details.
+      responses:
+        '200':
+          description: Ready
+          content:
+            text/plain:
+              schema:
+                type: string
+                const: ok
+        '503':
+          description: Not ready
+        default:
+          $ref: '#/components/responses/InternalError'
+  /healthz:
+    get:
+      operationId: liveness
+      security: []
+      description: Side-effect-free liveness check; does not call the database.
+      responses:
+        '200':
+          description: Live
+          content:
+            text/plain:
+              schema:
+                type: string
+                const: ok
+        default:
+          $ref: '#/components/responses/InternalError'
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    RequestId:
+      name: X-Request-ID
+      in: header
+      required: true
+      description: UUID v4 stable across retries for the same logical operation.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+    IdempotencyKey:
+      name: Idempotency-Key
+      in: header
+      required: true
+      description: UUID v4 generated per logical mutation and reused on retry.
+      schema:
+        type: string
+        format: uuid
+        pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+    IfMatch:
+      name: If-Match
+      in: header
+      required: true
+      description: Current resource ETag, for example "user-v3".
+      schema:
+        type: string
+        pattern: '^"user-v[1-9][0-9]*"$'
+    UserId:
+      name: id
+      in: path
+      required: true
+      schema:
+        $ref: '#/components/schemas/UserIdValue'
+  headers:
+    ETag:
+      required: true
+      description: Monotonic resource version, for example "user-v3".
+      schema:
+        type: string
+        pattern: '^"user-v[1-9][0-9]*"$'
+    IdempotencyReplayed:
+      required: true
+      description: True when the stored result for the same key and request hash is replayed.
+      schema:
+        type: string
+        enum: ['true', 'false']
+  schemas:
+    UserIdValue:
+      description: Public Prod and Service A contract. UUID v4 only.
+      type: string
+      format: uuid
+      pattern: '^[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-4[0-9a-fA-F]{3}-[89aAbB][0-9a-fA-F]{3}-[0-9a-fA-F]{12}$'
+    UatOpaqueUserIdValue:
+      description: Internal UAT-only extension. Accept only with a valid signed X-Mirror-Lease; not used by any public operation schema.
+      type: string
+      pattern: '^[0-9a-f]{32}$'
+      maxLength: 32
+      x-internal: true
+    UatMaskedPhoneValue:
+      description: Internal UAT-only masked phone token. Accept only with a valid signed X-Mirror-Lease; not used by any public operation schema.
+      type: string
+      pattern: '^m_[a-z2-7]{26}$'
+      maxLength: 32
+      x-internal: true
+    UserFields:
+      type: object
+      required: [name, email, phone, address]
+      properties:
+        name:
+          type: string
+          minLength: 1
+          maxLength: 100
+        email:
+          type: string
+          format: email
+          maxLength: 254
+        phone:
+          type: string
+          maxLength: 32
+        address:
+          type: string
+          maxLength: 256
+    UserCreate:
+      allOf:
+        - $ref: '#/components/schemas/UserFields'
+        - type: object
+          required: [id]
+          properties:
+            id:
+              $ref: '#/components/schemas/UserIdValue'
+      unevaluatedProperties: false
+    UserUpdate:
+      description: The body id must exactly match the {id} path parameter; mismatch returns 422 validation_failed.
+      allOf:
+        - $ref: '#/components/schemas/UserFields'
+        - type: object
+          required: [id]
+          properties:
+            id:
+              $ref: '#/components/schemas/UserIdValue'
+      unevaluatedProperties: false
+    UserRecord:
+      allOf:
+        - $ref: '#/components/schemas/UserFields'
+        - type: object
+          required: [id, version, createdAt, updatedAt]
+          properties:
+            id:
+              $ref: '#/components/schemas/UserIdValue'
+            version:
+              type: integer
+              minimum: 1
+            createdAt:
+              type: string
+              format: date-time
+            updatedAt:
+              type: string
+              format: date-time
+      unevaluatedProperties: false
+    MutationOutcome:
+      type: object
+      required: [id, version]
+      additionalProperties: false
+      properties:
+        id:
+          $ref: '#/components/schemas/UserIdValue'
+        version:
+          type: integer
+          minimum: 1
+    Error:
+      type: object
+      required: [code]
+      additionalProperties: false
+      properties:
+        code:
+          type: string
+          enum:
+            - invalid_request
+            - unauthorized
+            - forbidden
+            - not_found
+            - idempotency_conflict
+            - precondition_failed
+            - unsupported_media_type
+            - validation_failed
+            - internal_error
+  responses:
+    BadRequest:
+      description: Malformed request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unauthorized:
+      description: Missing or invalid Bearer token
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Forbidden:
+      description: Authenticated caller is not authorized
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: User not found
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Conflict:
+      description: Idempotency key reused with a different canonical request
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    PreconditionFailed:
+      description: If-Match does not match the current resource version
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    UnsupportedMediaType:
+      description: Only application/json is accepted for mutation requests
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ValidationError:
+      description: Field validation failed; response contains no submitted values
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InternalError:
+      description: Unexpected server error; response contains no submitted values or internal details
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
