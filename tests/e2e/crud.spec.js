@@ -12,7 +12,10 @@ test('direct CRUD through Service A', async ({ page }) => {
   await expect(user).toHaveCount(1);
   await user.getByLabel('名前').fill('Updated Synthetic');
   await user.getByRole('button', { name: '更新' }).click();
+  await expect(user.locator('form').first().locator('input[name=version]')).toHaveValue('2');
+  await page.reload();
   await expect(user.getByLabel('名前')).toHaveValue('Updated Synthetic');
+  await expect(user.locator('form').first().locator('input[name=version]')).toHaveValue('2');
   await user.getByRole('button', { name: '削除' }).click();
   await expect(user).toHaveCount(0);
 });

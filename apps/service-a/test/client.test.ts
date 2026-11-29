@@ -46,7 +46,7 @@ test("rejects arbitrary targets and redirects", async () => {
     token: "x",
     fetcher: async (_url, init) => {
       redirect = init?.redirect;
-      return new Response('{"items":[]}', { status: 200 });
+      return new Response('{"items":[],"nextCursor":null}', { status: 200 });
     },
   });
   await client.list();
@@ -121,9 +121,37 @@ test("uses a fresh timeout signal on retry", async () => {
       signals.push(init?.signal);
       if (signals.length === 1)
         throw new DOMException("timeout", "TimeoutError");
-      return new Response('{"items":[]}', { status: 200 });
+      return new Response('{"items":[],"nextCursor":null}', { status: 200 });
     },
   });
   await client.list();
   assert.notEqual(signals[0], signals[1]);
+});
+
+test("list fetches successive pages and rejects repeated cursors", async () => {
+  const cursor = "c1c12e4d-7410-4231-a44d-8856a4bd987f";
+  const urls: string[] = [];
+  const client = createClient({
+    baseUrl: "http://localhost:3001",
+    token: "x",
+    fetcher: async (url) => {
+      urls.push(String(url));
+      return new Response(
+        JSON.stringify(
+          urls.length === 1
+            ? { items: [{ id: cursor }], nextCursor: cursor }
+            : { items: [{ id: "second" }], nextCursor: null },
+        ),
+      );
+    },
+  });
+  assert.equal((await client.list()).length, 2);
+  assert.equal(new URL(urls[1]).searchParams.get("after"), cursor);
+  const broken = createClient({
+    baseUrl: "http://localhost:3001",
+    token: "x",
+    fetcher: async () =>
+      new Response(JSON.stringify({ items: [], nextCursor: cursor })),
+  });
+  await assert.rejects(() => broken.list());
 });

@@ -26,14 +26,14 @@ export function validUser(value: unknown, id?: string): value is User {
     validUuid(u.id) &&
     (id === undefined || id === u.id) &&
     typeof u.name === "string" &&
-    u.name.length >= 1 &&
-    u.name.length <= 100 &&
+    [...u.name].length >= 1 &&
+    [...u.name].length <= 100 &&
     typeof u.email === "string" &&
-    u.email.length <= 254 &&
+    [...u.email].length <= 254 &&
     /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(u.email) &&
     typeof u.phone === "string" &&
-    u.phone.length <= 32 &&
+    [...u.phone].length <= 32 &&
     typeof u.address === "string" &&
-    u.address.length <= 256
+    [...u.address].length <= 256
   );
 }

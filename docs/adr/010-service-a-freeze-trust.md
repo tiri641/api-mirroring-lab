@@ -1,0 +1,17 @@
+# ADR 010: Service A固定検証の信頼境界
+
+## 状態
+
+提案。外部の必須チェックとブランチ保護が実際に設定・検証されるまでは、Service A固定の自動強制は未成立とする。
+
+## 決定
+
+固定後の通常PRは、候補が変更できない実行主体が、保護されたbaseのmanifestと同じbaseの検証器を使い、候補のService AとAPI契約を検証する。baseに承認済みのfrozen manifestまたは検証器がない場合は失敗する。候補が提示するworkflow、検証器、manifestを判定の権威としない。接続先の例外は承認済みbaseのexact originと設定pathに限定する。
+
+同名のGitHub Actions status checkを必須にするだけではworkflowの同一性を保証できない。個人所有の本リポジトリでは、独立したGitHub App等のチェックをsource指定して必須化する方式を候補とする。Appの運用主体、可用性、source制限の実現性、保護設定およびbypass権限は管理者が別途確認し、実際のGitHubで拒否試験を行う。リポジトリ内のテストやworkflowのみではこの強制を証明できない。
+
+初回固定では承認済みbaseがまだ存在しないため、通常の検証に候補側checkerを使うbootstrapを許さない。別途承認された限定的な初回登録手順で固定artifactを保護mainに記録し、以降は通常のfail-closed検証を必須化する。手順と未成立時の扱いは[初回固定Runbook](../operations/service-a-freeze.md)を正本とする。
+
+## 影響
+
+独立チェックや管理者設定を用意するまで自動強制は成立せず、Phase 2移行の固定ゲートを通過できない。既存のローカルchecker成功はファイル照合結果でありGitHub保護の証拠ではない。

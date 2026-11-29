@@ -52,18 +52,14 @@ jobs:
           set -euo pipefail
           git fetch --no-tags origin main:refs/remotes/origin/main
           trusted_dir="$(mktemp -d)"
-          if git cat-file -e origin/main:docs/testing/service-a-freeze.json 2>/dev/null; then
-            git show origin/main:docs/testing/service-a-freeze.json > "$trusted_dir/manifest.json"
-            git show origin/main:scripts/verification/service_a_manifest.py > "$trusted_dir/service_a_manifest.py"
-            git show origin/main:scripts/verification/service_a_freeze.py > "$trusted_dir/service_a_freeze.py"
-            checker="$trusted_dir/service_a_manifest.py"
-            bootstrap=()
-          else
-            git show origin/main:docs/testing/service-a-freeze.template.json > "$trusted_dir/manifest.json"
-            checker=scripts/verification/service_a_manifest.py
-            bootstrap=(--bootstrap)
+          if ! git cat-file -e origin/main:docs/testing/service-a-freeze.json 2>/dev/null; then
+            echo "Protected base has no approved frozen manifest; initial freeze requires the separately approved procedure." >&2
+            exit 1
           fi
-          python3 "$checker" verify --root . --trusted-manifest "$trusted_dir/manifest.json" --candidate-manifest docs/testing/service-a-freeze.json --endpoint https://api.example.internal "${bootstrap[@]}"
+          git show origin/main:docs/testing/service-a-freeze.json > "$trusted_dir/manifest.json"
+          git show origin/main:scripts/verification/service_a_manifest.py > "$trusted_dir/service_a_manifest.py"
+          git show origin/main:scripts/verification/service_a_freeze.py > "$trusted_dir/service_a_freeze.py"
+          python3 "$trusted_dir/service_a_manifest.py" verify --root . --trusted-manifest "$trusted_dir/manifest.json" --candidate-manifest docs/testing/service-a-freeze.json --endpoint https://api.example.internal
 
   browser-e2e:
     runs-on: ubuntu-latest
@@ -128,3 +124,6 @@ jobs:
           done
           export DATABASE_URL="postgresql://lab:$POSTGRES_PASSWORD@127.0.0.1:5432/lab"
           npm run test:integration:coverage
+          python3 -m pip install --user PyYAML==6.0.2 jsonschema==4.23.0
+          node --test test/contract.integration.ts
+          node --test test/pagination.integration.ts

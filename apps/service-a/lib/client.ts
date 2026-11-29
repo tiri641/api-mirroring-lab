@@ -84,8 +84,29 @@ export function createClient({ baseUrl, token, fetcher = fetch }: Config) {
   }
   return {
     async list(): Promise<User[]> {
-      const response = await request("/users", "GET");
-      return ((await response.json()) as { items: User[] }).items;
+      const users: User[] = [];
+      const seen = new Set<string>();
+      let cursor: string | null = null;
+      do {
+        const query = cursor ? `?after=${encodeURIComponent(cursor)}` : "";
+        const response = await request(`/users${query}`, "GET");
+        const page = (await response.json()) as {
+          items: User[];
+          nextCursor: string | null;
+        };
+        if (
+          !Array.isArray(page.items) ||
+          (page.nextCursor !== null &&
+            (typeof page.nextCursor !== "string" ||
+              !uuid.test(page.nextCursor) ||
+              seen.has(page.nextCursor)))
+        )
+          throw new Error("Invalid Service B pagination response");
+        users.push(...page.items);
+        cursor = page.nextCursor;
+        if (cursor) seen.add(cursor);
+      } while (cursor);
+      return users;
     },
     async get(id: string): Promise<User> {
       const response = await request(path(id), "GET");

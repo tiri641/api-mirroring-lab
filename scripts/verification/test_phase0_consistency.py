@@ -73,6 +73,26 @@ class Phase0ConsistencyMutationTests(unittest.TestCase):
         code, output = self.run_checker()
         self.assertEqual(code, 0, output)
 
+    def test_pagination_contract_rejects_source_and_trace_mutations(self) -> None:
+        cases = (
+            ("docs/api/service-b-contract.md", "`limit`（1〜100、既定100）", "`limit`（1〜1000、既定100）", "pagination contract"),
+            ("docs/api/service-b-v1.openapi.yaml", "          maximum: 100\n", "          maximum: 1000\n", "pagination OpenAPI"),
+            ("docs/design/api-proxy.md", "`limit`（1〜100の十進整数）", "`limit`（1〜1000の十進整数）", "pagination proxy"),
+            ("docs/testing/acceptance-tests.md", "一覧limit 1〜100", "一覧limit 1〜1000", "pagination acceptance"),
+            ("docs/testing/test-case-records.md", "一覧limit 1〜100", "一覧limit 1〜1000", "pagination record"),
+            ("docs/testing/acceptance-tests.md", "合成一覧100件の各ページが2 MiB以下", "合成一覧1000件の各ページが2 MiB以下", "pagination size acceptance"),
+            ("docs/testing/test-case-records.md", "合成一覧100件の各ページが2 MiB以下", "合成一覧1000件の各ページが2 MiB以下", "pagination size record"),
+        )
+        for path, old, new, message in cases:
+            with self.subTest(path=path):
+                self.mutate_once(path, old, new)
+                code, output = self.run_checker()
+                self.assertNotEqual(code, 0, output)
+                self.assertIn(message, output)
+                self.mutate_once(path, new, old)
+                code, output = self.run_checker()
+                self.assertEqual(code, 0, output)
+
     def test_malformed_acceptance_id_is_rejected(self) -> None:
         self.assert_mutation_rejected(
             "docs/testing/acceptance-tests.md",

@@ -125,7 +125,6 @@ export function createServer(pool: Pool, tokenHash: string, hashKey: string) {
         return;
       }
       if (
-        url.search ||
         !validUuid(req.headers["x-request-id"]) ||
         (match[1] && !validUuid(match[1]))
       ) {
@@ -134,10 +133,30 @@ export function createServer(pool: Pool, tokenHash: string, hashKey: string) {
       }
       const method = req.method!;
       const id = match[1];
+      const list = method === "GET" && !id;
+      const params = url.searchParams;
+      const limitValue = params.get("limit");
+      const after = params.get("after");
+      if (
+        (!list && url.search) ||
+        (list &&
+          ([...params.keys()].some(
+            (key) => key !== "limit" && key !== "after",
+          ) ||
+            params.getAll("limit").length > 1 ||
+            params.getAll("after").length > 1 ||
+            (limitValue !== null &&
+              !/^(?:[1-9]|[1-9][0-9]|100)$/.test(limitValue)) ||
+            (after !== null && !validUuid(after))))
+      ) {
+        fail(res, 400);
+        return;
+      }
       if (method === "GET") {
+        const limit = limitValue === null ? 100 : Number(limitValue);
         const result = await pool.query(
-          'SELECT u.id,u.name,u.email,u.phone,u.address,u.created_at AS "createdAt",u.updated_at AS "updatedAt",v.version::int AS version FROM users u JOIN user_resource_versions v ON v.id=u.id WHERE ($1::text IS NULL OR u.id=$1) ORDER BY u.id',
-          [id ?? null],
+          'SELECT u.id,u.name,u.email,u.phone,u.address,u.created_at AS "createdAt",u.updated_at AS "updatedAt",v.version::int AS version FROM users u JOIN user_resource_versions v ON v.id=u.id WHERE ($1::text IS NULL OR u.id=$1) AND ($2::text IS NULL OR u.id COLLATE "C" > $2 COLLATE "C") ORDER BY u.id COLLATE "C" LIMIT $3',
+          [id ?? null, after, list ? limit + 1 : 1],
         );
         if (id && !result.rows.length) {
           fail(res, 404);
@@ -147,7 +166,14 @@ export function createServer(pool: Pool, tokenHash: string, hashKey: string) {
           reply(res, 200, result.rows[0], {
             etag: `"user-v${result.rows[0].version}"`,
           });
-        else reply(res, 200, { items: result.rows });
+        else {
+          const items = result.rows.slice(0, limit);
+          reply(res, 200, {
+            items,
+            nextCursor:
+              result.rows.length > limit ? items[items.length - 1].id : null,
+          });
+        }
         return;
       }
       const key = req.headers["idempotency-key"];
