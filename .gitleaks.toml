@@ -1,0 +1,4 @@
+[allowlist]
+description = "SHA-256 digests in the Service A freeze manifest are content hashes, not credentials."
+paths = ['''^docs/testing/service-a-freeze\.json$''']
+regexes = ['''^[a-fA-F0-9]{64}$''']

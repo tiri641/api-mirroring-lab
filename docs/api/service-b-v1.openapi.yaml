@@ -17,6 +17,21 @@ paths:
       operationId: listUsers
       parameters:
         - $ref: '#/components/parameters/RequestId'
+        - name: limit
+          in: query
+          required: false
+          description: ページ件数。省略時100、1〜100の十進整数。
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 100
+            default: 100
+        - name: after
+          in: query
+          required: false
+          description: 前ページのnextCursor。UUIDのバイト順でこのIDより後を取得する。
+          schema:
+            $ref: '#/components/schemas/UserIdValue'
       responses:
         '200':
           description: User list
@@ -24,12 +39,18 @@ paths:
             application/json:
               schema:
                 type: object
-                required: [items]
+                required: [items, nextCursor]
                 properties:
                   items:
                     type: array
+                    maxItems: 100
                     items:
                       $ref: '#/components/schemas/UserRecord'
+                  nextCursor:
+                    description: 続きがある場合の最終ID。最終ページはnull。
+                    anyOf:
+                      - $ref: '#/components/schemas/UserIdValue'
+                      - type: 'null'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':

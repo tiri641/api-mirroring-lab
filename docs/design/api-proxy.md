@@ -91,6 +91,7 @@ Lambda①はマスキング・SQS登録より前に、本番Bearerの存在、�
 1. API Gatewayのraw pathを一度だけpercent-decodeし、二重encoding、NUL、制御文字、曖昧なdot segment、末尾slashの不一致を拒否する。
 2. canonical pathとHTTP methodを作り、固定のroute templateを最長一致で照合する。
 3. path parameterは`[A-Za-z0-9_-]{1,64}`だけを許可し、queryはrouteごとのallowlistで非PII項目だけを受け付ける。
+   `GET /users`では`limit`（1〜100の十進整数）と`after`（Prod UUID v4）のみを許可し、値と重複を検証してProdへ転送する。一覧はミラー対象外。固定Service Aのページ取得と直接/Relay間の応答互換性をPhase 3の契約試験で確認する。
 4. AppConfig未登録routeは「ミラーしないが本番へ送る」対象になり得る。ただし、本番へ送れるroute自体はService B共通コードの有限な`prodRouteAllowlist`に事前登録し、method/path/queryの非PII契約を満たすものだけとする。allowlist外、曖昧なencoding、許可外query、重複queryは本番へも送らず400/404とする。直接Failover時のService Bも同じallowlistと検証を使うため、任意のPII path/queryがALB access logへ到達しない。
 
 変更系のミラー対象route（POST/PUT/DELETE）は、Service Aが生成したUUID v4形式の`Idempotency-Key`を必須とする。PUT/DELETEは通常の楽観ロック契約としてProdから取得した`ETag`を`If-Match`で送る。Service Aの初期API契約とOpenAPI 3.1を[Service B API契約](../api/service-b-contract.md)に定義し、直接連携の試験前に実装してそのdigestをfreeze manifestへ記録する。これはAPIの業務契約であり、凍結後にミラーリング目的でService Aを変更しない。`X-Request-ID`はService Aが論理操作ごとに生成するUUID v4の必須headerであり、retryで再利用する。欠落・不正形式の`Idempotency-Key`または`X-Request-ID`はRelayとService Bの双方で400とし、SQSへ送らない。Relayはrequest IDを代替生成しない。pathのresource IDはPIIではないUUID v4またはroute固有に承認された非PII opaque値だけを許可し、名前・メールアドレスなどをIDに使うrouteはミラー対象外とする。SQSに保存するIDはHMAC-SHA-256のhex値へ変換し、raw入力を保存しない。`resourceKey`は32文字のHMAC hex値（128 bit）に固定し、SQSの64文字制限を満たす。Lambda②はUAT HTTP接続直前にも`uatForwardingEnabled`、緊急kill switch、UAT tokenの有効性を再確認する。すでに確立したHTTP接続を完全中断できないため、緊急停止はUAT ALB側のSG拒否またはtoken revokeを先行する。

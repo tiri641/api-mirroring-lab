@@ -1,6 +1,6 @@
 # api-mirroring-lab
 
-非同期APIミラーリング基盤の技術検証・ハンズオン。現在は **Phase 0: 設計・実現可能性調査** であり、アプリケーション実装、AWSリソース作成、デプロイは未実施です。
+非同期APIミラーリング基盤の技術検証・ハンズオン。Phase 1としてService A/BとPostgreSQLのローカル直接連携を検証中です。AWSリソース作成とデプロイは未実施です。
 
 リモートリポジトリ: <https://github.com/tiri641/api-mirroring-lab>（Phase 0調査時点の状態は、`docs/reviews/phase-0-design-review.md`に記録）
 
@@ -12,6 +12,8 @@
 
 ## 文書
 
+- [Phase 1ローカル起動・検証手順](docs/operations/phase-1-local.md)
+- [Phase 1検証記録](docs/testing/phase-1-record.md)
 - [要件整理・制約](docs/requirements/requirements.md)
 - [トレーサビリティ](docs/requirements/traceability.md)
 - [基本設計](docs/architecture/basic-design.md)

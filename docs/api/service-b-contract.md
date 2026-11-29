@@ -28,13 +28,15 @@ Phase 1でService Aの直接連携を作る前に採用し、直接連携のベ�
 | Method / path | Request | Success | Mirror |
 |---|---|---|---|
 | `POST /users` | UUID `id`とuser body、`Idempotency-Key` | 201、`{"id":"<uuid>","version":1}`、ETag、Idempotency-Replayed | 成功時のみ。sequence=1 |
-| `GET /users` | なし | 200、一覧（各要素に`version`） | 対象外 |
+| `GET /users` | 任意の`limit`（1〜100、既定100）と`after`（直前ページの`nextCursor`） | 200、`items`（各要素に`version`）と`nextCursor`（続きがなければnull） | 対象外 |
 | `GET /users/{id}` | なし | 200、user、`ETag: "user-vN"` | 対象外 |
 | `PUT /users/{id}` | 完全なuser body（body.idはpath idと完全一致）、`If-Match`、`Idempotency-Key` | 200、`{"id":"<resource-id>","version":N+1}`、ETag、Idempotency-Replayed。body.idとpath id不一致は422 | 成功時のみ。sequence=N+1 |
 | `DELETE /users/{id}` | `If-Match`、`Idempotency-Key` | 204、ETag、Idempotency-Replayed | 成功時のみ。sequence=N+1 |
 | `GET /health` | なし | 200、side-effect-free readiness | 対象外 |
 
 Lambda①はProdの成功statusと有効なETagを確認した変更要求だけをSQSへ登録する。401/403/412/その他の失敗応答はUATへ送らない。認証済みのHTTPエラーをUATで検証する場合は、版数を進めない独立した非順序routeとして明示的に承認する。
+
+一覧はUUIDのバイト順で、`after`より大きいIDを最大`limit`件返す。`nextCursor`がnullになるまでページを取得する。重複・未知のquery、範囲外または不正な値は400とする。ページ間は一貫したDB snapshotではなく、同時変更により取得順より前へ追加された行は今回の走査に含まれない場合がある。100件上限は各fieldの最大長とJSONエスケープを含めても2 MiB応答上限内に収めるためである。文字列の長さはUnicodeコードポイント数で判定する。
 
 変更APIの成功応答と冪等性再生応答は、PIIを含めず`id`、`version`、status、ETag、`Idempotency-Replayed`だけを返す。業務データの表示はGET APIで行う。これにより60日以上保持するIdempotency recordへname/email/phone/addressを複製しない。同一key/hashの再送は初回のstatus、resource ID、version、ETagを再構成して返す。異なるrequest hashでの同一key再利用だけを409とする。
 

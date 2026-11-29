@@ -20,8 +20,12 @@ secrets.*
 
 # Generated application and infrastructure artifacts
 node_modules/
+__pycache__/
+*.pyc
 dist/
 coverage/
+test-results/
+playwright-report/
 cdk.out/
 .next/
 .docker/
@@ -31,3 +35,4 @@ cdk.out/
 .DS_Store
 .idea/
 .vscode/
+*.tsbuildinfo

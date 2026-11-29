@@ -234,6 +234,9 @@ def check_invariant_registry() -> None:
         "INV-ENCRYPTION-COST",
         "INV-TRACEABILITY",
         "INV-REVIEW-SNAPSHOT",
+        "INV-PHASE1-DIRECT",
+        "INV-PHASE1-TRANSACTION",
+        "INV-PHASE1-PAGINATION",
     }
     for missing in sorted(expected_ids - set(registry)):
         fail(f"invariant registry must include {missing}")
@@ -315,6 +318,25 @@ def check_invariant_registry() -> None:
             "./pr-1-review.md",
             "../../scripts/verification/phase0-consistency.py",
         ),
+        "INV-PHASE1-DIRECT": (
+            "../api/service-b-v1.openapi.yaml",
+            "../architecture/basic-design.md",
+            "../plan/phase-1.md",
+            "../testing/phase-1-record.md",
+        ),
+        "INV-PHASE1-TRANSACTION": (
+            "../api/service-b-contract.md",
+            "../api/service-b-v1.openapi.yaml",
+            "../plan/phase-1.md",
+            "../testing/phase-1-record.md",
+        ),
+        "INV-PHASE1-PAGINATION": (
+            "../api/service-b-v1.openapi.yaml",
+            "../design/api-proxy.md",
+            "../testing/acceptance-tests.md",
+            "../testing/test-case-records.md",
+            "../adr/009-bounded-user-list.md",
+        ),
     }
     checker_source = Path(__file__).read_text(encoding="utf-8")
     for invariant_id, cells in registry.items():
@@ -333,6 +355,28 @@ def check_invariant_registry() -> None:
                 fail(f"{invariant_id} regression test is missing: {regression}")
             if regression.startswith("check_") and regression not in checker_source:
                 fail(f"{invariant_id} checker function is missing: {regression}")
+
+
+def check_pagination_contract() -> None:
+    checks = (
+        ("docs/api/service-b-contract.md", "| `GET /users` |", ("`limit`（1〜100、既定100）", "`after`", "`nextCursor`"), "pagination contract"),
+        ("docs/design/api-proxy.md", "   `GET /users`では", ("`limit`（1〜100の十進整数）", "`after`", "重複"), "pagination proxy"),
+        ("docs/testing/acceptance-tests.md", "| TC-025 |", ("一覧limit 1〜100、", "after/nextCursor", "直接/Relay"), "pagination acceptance"),
+        ("docs/testing/test-case-records.md", "| TC-025 |", ("一覧limit 1〜100、", "after/nextCursor", "直接/Relay"), "pagination record"),
+        ("docs/testing/acceptance-tests.md", "| TC-037 |", ("合成一覧100件の各ページが2 MiB以下", "JSON escape"), "pagination size acceptance"),
+        ("docs/testing/test-case-records.md", "| TC-037 |", ("合成一覧100件の各ページが2 MiB以下", "JSON escape"), "pagination size record"),
+    )
+    for name, prefix, required, label in checks:
+        lines = (ROOT / name).read_text(encoding="utf-8").splitlines()
+        matching = [line for line in lines if line.startswith(prefix)]
+        if len(matching) != 1 or any(token not in matching[0] for token in required):
+            fail(f"{label} is missing required contract")
+    openapi = (ROOT / "docs/api/service-b-v1.openapi.yaml").read_text(encoding="utf-8")
+    section = openapi.split("  /users:\n", 1)[-1].split("    post:\n", 1)[0]
+    for token in ("        - name: limit\n", "          minimum: 1\n", "          maximum: 100\n", "          default: 100\n", "        - name: after\n", "                required: [items, nextCursor]\n", "                    maxItems: 100\n"):
+        if token not in section:
+            fail("pagination OpenAPI is missing required contract")
+            break
 
 
 def check_cross_document_invariants() -> None:
@@ -703,8 +747,8 @@ def check_secret_scan_workflow() -> None:
         "GITLEAKS_ENABLE_COMMENTS: 'false'",
         "GITLEAKS_ENABLE_UPLOAD_ARTIFACT: 'false'",
         "--all --full-history",
-        "git --redact",
-        "dir --redact",
+        "git --config /repo/.gitleaks.toml --redact",
+        "dir --config /repo/.gitleaks.toml --redact",
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     )
     for item in required:
@@ -716,6 +760,7 @@ def main() -> int:
     ERRORS.clear()
     check_tc_documents()
     check_invariant_registry()
+    check_pagination_contract()
     check_cross_document_invariants()
     check_markdown()
     check_review_freeze_procedure()
