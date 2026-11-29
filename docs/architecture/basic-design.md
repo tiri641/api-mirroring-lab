@@ -21,12 +21,13 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 
 1. サービスAは `https://api.example.internal` に通常のHTTP APIを送る。
 2. Private Hosted ZoneのPrimary AliasはAPI Gateway用Interface VPC Endpointへ解決する。
-3. Private REST API GatewayはLambda①をLambda proxy integrationで呼ぶ。
-4. Lambda①は認証を確認し、本番Internal ALBへ同期転送する。本番応答だけをサービスAへ返す。
-5. 本番応答の認証結果を確認する。Prodが401/403の場合はSQSへ登録せず、本番応答だけを返す。
-6. 認証済みリクエストについて、AppConfigのroute policyを確認し、変更系routeの必須Idempotency-Key、サイズ上限、許可されたデータだけを検証・マスクしてSQS FIFOへ送る。SQS登録の失敗は本番応答を失敗扱いにしない。
-7. Lambda②はSQSを受信し、UAT専用Bearer Tokenを付与してUAT Internal ALBへ送る。UATのHTTP結果はサービスAへ返さない。
-8. UAT側サービスBはIdempotency KeyをDBトランザクション内で処理する。
+3. API Gatewayはbodyを含まないREQUEST authorizer入力でLambda⑥を呼ぶ。Lambda⑥はContent-Lengthを2 MiB以下と検証し、曖昧・欠落・不正・超過をintegration前に拒否する。
+4. Private REST API Gatewayは許可されたrequestだけをLambda①へLambda proxy integrationで渡す。
+5. Lambda①はBearer認証を確認し、本番Internal ALBへ同期転送する。本番応答だけをサービスAへ返す。
+6. 本番応答の認証結果を確認する。Prodが401/403の場合はSQSへ登録せず、本番応答だけを返す。
+7. 認証済みリクエストについて、AppConfigのroute policyを確認し、変更系routeの必須Idempotency-Key、サイズ上限、許可されたデータだけを検証・マスクしてSQS FIFOへ送る。SQS登録の失敗は本番応答を失敗扱いにしない。
+8. Lambda②はSQSを受信し、UAT専用Bearer Tokenを付与してUAT Internal ALBへ送る。UATのHTTP結果はサービスAへ返さない。
+9. UAT側サービスBはIdempotency KeyをDBトランザクション内で処理する。
 
 ### 1.2 フェイルオーバー
 
@@ -38,6 +39,7 @@ Service AのNext.js画面はServer Component/API routeからだけ本番APIを�
 |---|---|---|
 | Service A | 画面/APIクライアント。通常の本番API契約のみを知る | 中継の存在・UATを知らない |
 | Private API Gateway | private ingress、method/path、resource policy、payload制限 | 5xx/timeoutは中継障害として監視 |
+| Lambda⑥ Payload Guard | REQUEST authorizerとしてbodyなしでContent-Lengthを確認し、許容sizeだけintegrationへ進める | 欠落/曖昧/不正/超過はProd到達前に拒否。Content-Length正規化はPhase 1 PoC gate |
 | Lambda① | auth gate、prod同期転送、mask、AppConfig判定、failover gap gate/freshness読取、SQS送信、構造化ログ | 本番応答を優先。mask/SQS/route-control/failover gap gateの失敗または150秒超のstale stateはUATだけ抑止 |
 | SQS FIFO | UATバッファ、MessageGroup単位の順序、DLQ | UAT障害時も本番から隔離 |
 | Lambda② | UAT認証付与、論理リクエスト単位の永続HTTP試行枠予約（最大4回）、HTTP分類/再試行、failover gate/freshness確認とMain ESM停止、failure queue、メトリクス | 4枠消費後はSQS再配信でもUAT HTTPを行わず隔離保存だけを再試行。gate OPENまたは150秒超のstale stateではUAT I/Oなし・Main ESM停止。重複はDBで吸収 |
@@ -60,6 +62,7 @@ sequenceDiagram
     participant A as Service A
     participant DNS as Private Hosted Zone
     participant APIGW as Private API Gateway
+    participant G as Lambda⑥ Payload Guard
     participant R as Lambda①
     participant P as Prod ALB/ECS
     participant Q as SQS FIFO
@@ -69,7 +72,13 @@ sequenceDiagram
     A->>DNS: api.example.internal
     DNS-->>A: Primary -> API Gateway VPCE
     A->>APIGW: HTTP API + Prod Bearer + Idempotency-Key
-    APIGW->>R: Lambda proxy event
+    APIGW->>G: REQUEST authorizer (headers only)
+    alt body length <= 2 MiB and unambiguous
+        G-->>APIGW: allow (cache disabled)
+    else missing/invalid/>2 MiB
+        G-->>APIGW: reject before Lambda① (413 mapping)
+    end
+    APIGW->>R: Lambda proxy event (allowed request only)
     R->>R: auth gate / correlation ID
     par Prod同期処理
         R->>P: same method/path/query/body + Prod auth

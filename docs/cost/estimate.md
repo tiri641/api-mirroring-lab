@@ -1,6 +1,6 @@
 # AWSコスト概算（Phase 0）
 
-暗号化費用前提: AWS管理キーを標準とし、Customer managed KMS keyは採用しない。CMKを追加する場合はkey月額料金とAPI利用料を再見積もりする。
+暗号化費用前提: CloudWatch Logsは標準service-managed encryption、SQS/DLQは`SSE-SQS`、RDS/Secrets ManagerはAWS管理KMS key、ECRは標準AES-256を使う。Customer managed KMS keyとSQS `SSE-KMS`は採用しない。AWS管理/SSE-SQS/service-owned keyの費用をCustomer managed keyの料金と混同せず、CMKまたはSSE-KMSへ変更する場合はkey月額料金とAPI利用料を再見積もりする。
 
 ## 1. 見積条件とプロファイル
 
@@ -62,7 +62,7 @@ ALBは基本時間とLCUを分けている。ALBは時間とLCUで課金され�
 | API Gateway REST | 10,000 requests × $3.50/millionの計算例 | $0.035 | 掲載例。東京単価・PrivateLinkは別確認 |
 | PrivateLink data processing | 20 GiB × 約$0.01/GBの計画値 | 約$0.20 | 転送方向・対象endpoint・東京単価をPrice Listで確認 |
 | Route 53 Resolver DNS Firewall | 3 VPCで月300万query × $0.60/million、3 VPC allowlist × 仮置き20 domain/VPC × $0.0005/domain-month | 約$1.83 | Standard ruleのみ。query数は未実測。blocked-query CloudWatch Logs費は別途未価格化 |
-| その他API/使用量 | Lambda①〜⑤、SQS（mirror/DLQ/failure/health-checker queues）、AppConfig、DynamoDB、SNS、Scheduler、CloudWatch Logs/Insights、RDS storage/backup、ECR、S3、転送、dashboard | 未価格化 | Tokyo現行単価・保持量が未確定。上記小計に含めない |
+| その他API/使用量 | Lambda①〜⑥（Lambda⑥ request size guardはVPC外、Secretなし）、SQS（mirror/DLQ/failure/health-checker queues）、AppConfig、DynamoDB、SNS、Scheduler、CloudWatch Logs/Insights、RDS storage/backup、ECR、S3、転送、dashboard | 未価格化 | Tokyo現行単価・保持量が未確定。上記小計に含めない |
 
 掲載している計画単価を使ったSecrets/metrics/alarms/Hosted Zoneの算術小計は$17.20。API Gateway例、20GiB PrivateLink data processing、DNS Firewall 300万query/60 domain entryを加えた既知項目の算術小計は約$19.265だが、**総額ではない**。DNS Firewall標準query chargeは最初の10億queryまで$0.60/million、domain listは$0.0005/domain-monthで算出した。DNS Firewallの20 domain/VPCはコスト比較用の仮置き件数であり、[DNS設計](../design/network-dns-tls.md)のexact FQDNとCDK outputから実数を確定して再見積する。custom metricsは発行時間に応じた按分課金、Secrets/alarms/zone/domain listはリソースを残す期間に応じた課金となる。CloudWatchの無料枠・新規アカウントcreditは計算から除外し、利用できる場合の値引きとして扱う（[CloudWatch料金](https://aws.amazon.com/cloudwatch/pricing/)、[Secrets Manager料金](https://aws.amazon.com/secrets-manager/pricing/)、[Route 53料金](https://aws.amazon.com/route53/pricing/)、[Route 53 Resolver DNS Firewall料金](https://aws.amazon.com/route53/pricing/)、[API Gateway料金](https://aws.amazon.com/api-gateway/pricing/)）。
 
@@ -107,5 +107,5 @@ PrivateLinkはendpoint時間と処理GB、NAT Gatewayはgateway時間・処理GB
 
 - 暫定予算3,000円に対し、50%/80%/100%で1,500円/2,400円/3,000円のSNS通知を設定する。Budgetsは請求データ遅延があり、自動停止や上限保証ではない。
 - 常時稼働は予算を大幅に超える。AWS検証は予約した時間だけ起動し、月8時間を運用目標とする。ALB/Interface Endpointもセッション後に削除し、必要なRDS snapshotだけを承認して保管する。8時間稼働費だけでは月額を表せず、保持費を加えても3,000円以内かCalculatorで確かめる。
-- 停止後もRDS snapshot、CloudWatch Logs、ECR image、S3 artifact、Private Hosted Zone、Secrets Manager secret、KMS key、Private CA、未解放EIPなどが課金・保持される可能性がある。
+- 停止後もRDS snapshot、CloudWatch Logs、ECR image、S3 artifact、Private Hosted Zone、Secrets Manager secret、Customer managed KMS key（採用する場合）、Private CA、未解放EIPなどが課金・保持される可能性がある。
 - 全リソースへ`Project=api-mirroring-lab`、`Phase`、`Environment`、`Owner`、`AutoDeleteAfter`を付け、終了Runbookで残存課金を翌日に確認する。

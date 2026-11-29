@@ -34,6 +34,7 @@
 - 同一MessageGroupの順序、異なるGroupの並列。
 - `MirrorGroupBlocks`の条件付きblock、blocked後続の保全、先行再送成功後の監査付き解除、manual replay最大回数。
 - 生PII/token/bodyがログ/SQS/DLQにない。
+- Lambda⑥ REQUEST authorizerがbodyを受け取らずContent-Lengthだけを読み、API resource policyで対象REST APIに限定され、Lambda①/Prodへ到達させないこと。request headerは潜在的に機密としてevent全体をlog/serializeしない。Content-Length/chunked/missing headerのPoCが不成立なら接続先を切り替えない。
 - `Host`/absolute URLでSSRFできない。
 - Route 53のPrimary/Secondaryの証明書、auth、contractが一致する。
 - DNS Firewallで各VPCの必要FQDN/CNAME chainだけが許可され、未許可名がblockされてもQNAMEが通常ログ・Alarmへ漏れない。Firewallのfail-closed挙動がProd依存DNSへ与える影響を分離検証する。

@@ -11,5 +11,3 @@
 ## トレードオフ
 
 Fargate/ALB/RDSは常時稼働固定費が大きく、月3,000円には合わない。Phase 1はDocker/Testcontainers、AWS検証は短時間稼働を基本にする。実運用の可用性要件ではMulti-AZやバックアップ/復元試験を追加する。
-
-\n

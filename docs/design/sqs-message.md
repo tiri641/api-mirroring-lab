@@ -26,7 +26,7 @@
 
 実際のサンプルは疑似値だけを使う。Authorization、Cookie、DB password、HMAC key、原文body/responseは含めない。Path/query/headerの各値はmasking policyで許可されたものだけを保存する。
 
-SQS `SendMessage`のUTF-8 bodyと全MessageAttributesの合計は340 KiB以下、Lambda④が使う失敗metadataは8 KiB以下、`MirrorFailureRecords`全attributeのDynamoDB item sizeは350 KiB以下とする。DynamoDBの400 KB item上限に50 KiB以上の余裕を残す。Lambda①はSendMessage前に両サイズを計算し、算出不能・上限超過時はSQSへ登録しない。failure recordはmasked envelopeとmetadataの合計が350 KiBを超える場合も作らず、元messageをACKせずDLQ保全へ進める。raw bodyは保存しない。
+通常・失敗いずれのSQS `SendMessage`も、UTF-8 bodyと全MessageAttributesの合計を340 KiB以下とする。失敗metadataは最大8 KiBなので、元masked envelope（bodyと引き継ぐ全属性の合計）は332 KiB以下に制限し、failure metadata追加後もfailure queue合計が340 KiBを超えないようにする。`MirrorFailureRecords`全attributeのDynamoDB item sizeは350 KiB以下とし、400 KB item上限に50 KiB以上の余裕を残す。Lambda①は通常登録前、Lambda②/⑤はfailure queue送信前に実サイズを測り、算出不能・上限超過時は送信しない。failure recordを保存できない場合はsourceをACKせずDLQ保全へ進める。raw bodyは保存しない。
 
 `sequence`はversioned user mutation routeだけに含める正の整数で、POSTは1、成功したPUT/DELETEはProdの成功ETag versionとなる。PUT/DELETEの`If-Match`は許可headerとして保持し、Lambda②からUATへ転送する。メッセージ本文に含むFIFO group識別情報は`resourceKey`のみとし、`groupId`という別の本文属性は持たない。本文には`requestId`、`idempotencyKey`など他の契約項目も含む。Lambda①は`MessageGroupId=resourceKey`を設定し、`MirrorGroupBlocks`のpartition key `groupId`にも同じ値を格納する。Lambda⑤のDLQ guardはSQSイベントの`MessageGroupId`と本文の`resourceKey`が一致することを確認し、本文の`sequence`、`requestId`で対象recordを特定する。この対応を変更してはならない。sequence契約を持たないrouteはミラー対象外とし、GET/healthなどはSQSへ登録しない。`requestId`はLambda①がUUID v4 raw値を`mirroring/hmac/key`で`HMAC-SHA256("request-id|projectEpoch|" + rawRequestId)`として変換した64桁hexとする。`failureRecordId=requestId`であり、二重HMACは行わない。
 
@@ -43,11 +43,19 @@ Lambda②はUATへ送る前にDynamoDB sequence recordが`ENQUEUED`であるこ�
 
 | キュー | 種別 | 用途 | 保持/ACK |
 |---|---|---|---|
-| `uat-mirror.fifo` | FIFO | 通常のUAT転送 | 14日、Visibility timeout 180秒、redrive policyの`maxReceiveCount=5`（初回受信を含む5回の配信後DLQへ移動）。UAT成功、またはfailure queueの`sourceAckReady`確認後にACK |
+| `uat-mirror.fifo` | FIFO | 通常のUAT転送 | 14日、masked envelope body+全属性332 KiB以下、Visibility timeout 180秒、redrive policyの`maxReceiveCount=5`（初回受信を含む5回の配信後DLQへ移動）。UAT成功、またはfailure queueの`sourceAckReady`確認後にACK |
 | `uat-mirror-dlq.fifo` | FIFO | Lambda②の予期しないhandler失敗 | 14日、Visibility timeout 540秒以上。Main queueからのredrive先。DLQ guardがmain ESMを停止・Groupをblocked化し、masked failure recordをfailure queueへ送信して`sourceAckReady`を確認するまでの保護再受信。永続化済みならguardは成功応答してDLQ messageを終端ACKする |
-| `uat-mirror-failure.fifo` | FIFO | permanent error、retry exhausted、blockedGroup | 14日。`MessageGroupId=resourceKey`、`MessageDeduplicationId=failureRecordId`、manualReplayStateを付けて手動再送 |
+| `uat-mirror-failure.fifo` | FIFO | permanent error、retry exhausted、blockedGroup | 14日。body+全属性340 KiB以下（masked envelope 332 KiB以下+failure metadata 8 KiB以下）。`MessageGroupId=resourceKey`、`MessageDeduplicationId=failureRecordId`、manualReplayStateを付けて手動再送 |
 
-failure queueをmain queueへ再投入しない。通常の手動replayはmain ESMをDisabled・in-flight=0にしたまま、operatorがfailure recordを`READY`へ条件付き更新し、failureRecordIdとattemptIdだけを指定して独立Roleを持つLambda④の専用aliasを同期Invokeする。Lambda④はDynamoDBからmasked envelopeを取得し、GroupがBLOCKED、対象sequenceが`lastCompletedSequence+1`、UATの既存versionがsequence-1または同一Idempotency-Keyの完了versionであることを確認する。さらに、`MirrorCircuitState(PK=ROUTE53, SK=PRIMARY_RECOVERY)`の`failoverGapGate=CLOSED`かつ`lastProbeAt`が150秒以内、`GLOBAL/CONTROL`の`piiEmergencyStop=false`・`uatForwardingPaused=false`、最新取得したAppConfigの`uatForwardingEnabled=true`を全て確認できた場合だけ、同じIdempotency-KeyでUATへ直接再送する。AppConfig取得/検証失敗、各stateの欠落・不正・read failure・stale時はUAT I/Oを行わない。通常のLambda② consumerはBLOCKED Groupを処理しない。Lambda④だけがDDBの`READY`・failureRecordId・sequence・attemptIdの条件付きleaseを満たす1件を処理し、後続sequenceはmain ESM停止中のqueue内に保持する。Lambda④はmain/DLQ/failure queueにアクセスせず、ESMも操作しない。UAT応答と版数を確認後、Lambda④はsequenceをCOMPLETEにするがGroupはBLOCKEDのままにする。operatorはUAT結果・監査記録を確認してGroupを条件付き解除し、その後main ESMを再開する。DLQ guardがUAT処理後・元message ACK前のクラッシュを検出し、sequenceが既にCOMPLETEの場合は再送対象にしない。operatorはUATの業務結果と版数、COMPLETE台帳を照合し、failure recordを`RESOLVED_NO_REPLAY`へ監査付き更新してからGroupを条件付き解除する。この経路でLambda④を呼び出してはならない。失敗・結果不明時はGroupを解除せず、同じrecordに最大3回、Group再開round最大3回までを許可する。超過時は停止・エスカレーションし、UATデータの手動修復は別承認とする。
+failure queueをmain queueへ再投入しない。通常の手動replay前にoperatorはmain ESM Disabled、Lambda② executions=0、in-flight=0、対象sequenceとUAT versionの一致を確認する。確認できない場合はInvokeしない。
+
+operatorはfailure recordを`READY`へ条件付き更新し、failureRecordIdとattemptIdだけを指定して独立Roleを持つLambda④の専用aliasを同期Invokeする。Lambda④もDynamoDBの処理lease/fencing tokenが有効な場合は拒否し、各replay前にfailure recordを強整合readして条件付きclaimする。GroupがBLOCKED、対象sequenceが`lastCompletedSequence+1`、UATの既存versionがsequence-1または同一Idempotency-Keyの完了versionであることを確認する。
+
+さらに、`MirrorCircuitState(PK=ROUTE53, SK=PRIMARY_RECOVERY)`の`failoverGapGate=CLOSED`かつ`lastProbeAt`が150秒以内、`GLOBAL/CONTROL`の`piiEmergencyStop=false`・`uatForwardingPaused=false`、最新取得したAppConfigの`uatForwardingEnabled=true`を全て確認できた場合だけ、同じIdempotency-KeyでUATへ直接再送する。AppConfig取得/検証失敗、各stateの欠落・不正・read failure・stale時はUAT I/Oを行わない。通常のLambda② consumerはBLOCKED Groupを処理しない。Lambda④だけがDDBの`READY`・failureRecordId・sequence・attemptIdの条件付きleaseを満たす1件を処理し、後続sequenceはmain ESM停止中のqueue内に保持する。Lambda④はmain/DLQ/failure queueにアクセスせず、ESMも操作しない。
+
+各failure recordは`manualReplayAttemptsConsumed < 3`を条件にHTTP送信前に1回分を原子的に予約する。予約後のcrash/timeoutでは枠を戻さないため、別attemptIdや結果不明でもrecord単位のHTTP replayは最大3回となる。Group再開roundは`manualReplayRoundsConsumed < 3`を条件にMirrorGroupBlocks上で解除前に原子的に予約し、予約後は枠を戻さない。4回目のfailure record replay・Group再開は新しいattemptIdでも拒否・監査する。
+
+UAT応答と版数を確認後、Lambda④はsequenceをCOMPLETEにするがGroupはBLOCKEDのままにする。operatorはUAT結果・監査記録を確認してGroupを条件付き解除し、その後main ESMを再開する。DLQ guardがUAT処理後・元message ACK前のクラッシュを検出し、sequenceが既にCOMPLETEの場合は再送対象にしない。operatorはUATの業務結果と版数、COMPLETE台帳を照合し、failure recordを`RESOLVED_NO_REPLAY`へ監査付き更新してからGroupを条件付き解除する。この経路でLambda④を呼び出してはならない。超過時は停止・エスカレーションし、UATデータの手動修復は別承認とする。
 
 ## Failure record
 

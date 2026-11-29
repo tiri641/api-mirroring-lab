@@ -33,6 +33,10 @@ Phase 0では設計・実現可能性調査・レビュー文書だけを扱う�
 - `.github/agents/*.agent.md` は役割契約をリポジトリへ保存するための文書であり、実行時にはプロンプトで対象ファイルを明示する。
 - `.agents` と `.codex` は現在の実行環境で読み取り専用であり、未確認のCodex設定形式を作成しない。
 - レビュー指摘はCritical / High / Medium / Lowで分類し、Critical/Highが残る状態を完了扱いにしない。
+- レビュー前に `docs/reviews/phase-0-consistency-matrix.md` のStable Invariant ID、正本、依存文書、TC、回帰guardを更新する。数値は「raw body / serialized event / queue / DB item」、回数は「logical operation / HTTP / Lambda invocation / SQS receive / manual replay」のように別レイヤで記録する。
+- checker mutation testはまず変更前snapshotがGreenであることを確認し、選んだInvariantを壊す変異で意図した検査がRedになることを確認する。テスト自体が基準状態の失敗で落ちる場合はレビュー開始前に直す。
+- 変更をcommitしてclean worktreeのcandidate SHAを固定し、同じSHAの完全差分を影響役割が一括レビューする。レビュー中は変更しない。指摘はInvariant ID、該当行、再現条件、期待との差、影響、修正案、回帰確認を必須にする。
+- 同じroot causeの指摘が再発したら、設計修正だけでなく該当 `.github/agents/*.agent.md`、matrix、mutation regression、static checkerを同じ変更で改善する。旧SHAの承認を新SHAへ流用しない。
 
 ## コード・文書規約
 
@@ -54,5 +58,3 @@ Phase 0では設計・実現可能性調査・レビュー文書だけを扱う�
 ## 完了条件
 
 設計承認、実装・テスト・レビュー証跡、非機能測定、障害試験、コスト評価、運用手順、サービスA固定の検証、Critical/High指摘ゼロが揃うまでプロジェクト完了としない。Phase 0は設計レビュー承認待ちをもって完了とする。
-
-\n

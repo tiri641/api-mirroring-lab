@@ -12,5 +12,3 @@ GitHub Actions OIDC + CDK + ECR + ECS標準ローリング更新 + Lambda Versio
 4. 合格なら新100%、不合格なら旧100%へAliasを戻す。
 
 低トラフィックではweighted aliasの実測比率に分散がある。GitHub Actions停止時はCloudFormation/CDKの完了状態、Alias version、ECS deployment healthをAWS CLI read-onlyで確認し、未完了を再実行せず、Runbookに沿って手動復旧する。
-
-\n

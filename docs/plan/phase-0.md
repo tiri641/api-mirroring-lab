@@ -30,7 +30,7 @@
 |---|---|---|
 | 1 | Phase 0設計承認、AWS利用方針承認 | Service A/B Prod、CRUD、DB、baseline、freeze manifest、Red/Green証跡 |
 | 2 | Phase 1 freeze manifest、CDK設計 | 3 VPC、ECS、ALB、RDS、Secrets、Private DNS、CDK Assertions/synth |
-| 3 | auth/TLS/DNS設計承認 | Private API、Lambda①、Prod同期、contract test |
+| 3 | auth/TLS/DNS設計承認、payload guardのContent-Length PoC計画 | Private API、Lambda⑥ REQUEST authorizer、Lambda①、Prod同期、contract test。PoCで2 MiB境界を実証できるまでService A接続先を切り替えない |
 | 4 | Phase 3 contract、Red test | UAT、mask、SQS FIFO、Lambda②、DLQ、idempotencyのGreen証跡 |
 | 5 | security/SRE review | AppConfig、metrics、alarms、Dashboard、runbook、alarm test |
 | 6 | AWS実験承認、RTO計測計画 | Lambda③ health probe、Lambda⑤ DLQ guard、Scheduler、CloudWatch metric health check、failover/failback実測 |

@@ -31,6 +31,6 @@ CloudFormation/CDKの変更状態、ECS deployment、Lambda Alias、ECR SHA、Cl
 
 ## 設計上の注意
 
-Service A freeze manifestのruntime設定例外は承認済みhost allowlistにある`SERVICE_B_BASE_URL`だけとする。認証Secret ARNの変更は接続先例外に含めない。routine Bearer rotationは固定ARNのSecrets Manager version更新とService A task置換で行い、manifest外の変更として扱わない。
+Service A freeze manifestのruntime設定例外は`SERVICE_B_BASE_URL`だけとし、その値は`allowedServiceBOrigins`に完全一致するHTTPS originに制限する。URLはscheme/host/portを正規化して照合し、userinfo、path、query、fragment、wildcard、suffix matchを拒否する。現在の許可originは`https://api.example.internal`のみであり、DNS FailoverによりRelay/Prod ALBへ解決する。CIは変更後の値をmanifestと照合し、未登録host/portやSecret ARN変更を拒否する。認証Secret ARNの変更は接続先例外に含めない。routine Bearer rotationは固定ARNのSecrets Manager version更新とService A task置換で行い、manifest外の変更として扱わない。
 
 Route 53の切替はHTTPを移送しない。クライアントDNSキャッシュ、既存TCP、Service AのHTTP client retryにより観測されるRTOは変動するため、TC-002/026で実測し、目標未達なら要件承認を再取得する。

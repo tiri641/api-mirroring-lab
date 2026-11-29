@@ -10,7 +10,10 @@
 
 各VPCは2 AZのprivate app subnetとDB subnetを持つ。ECS serviceとLambdaは選択した1 AZのprivate subnetだけを使い、各ECS serviceは1 taskで稼働する。ALB subnetは各AZで`/27`以上かつ8個以上の空きIPを確保し、RDS DB subnet groupは2AZ以上にする。NAT Gatewayは第一案では使わず、各VPCにECR API/DKR Interface Endpoint、S3 Gateway Endpoint、CloudWatch Logs、Secrets Managerを置く。CommonにはさらにSQS、AppConfigData、Lambda control plane、execute-api Interface EndpointとDynamoDB Gateway Endpointを置く。AppConfig Data Plane clientだけが使うため、AppConfig control-plane Interface Endpointは作らない。Lambda②/⑤が`UpdateEventSourceMapping`やDLQ guardを実行する制御プレーン経路はLambda Interface Endpointを使用し、インターネット経路へフォールバックしない。Interface Endpointは`privateDnsEnabled=true`を明示し、各サービスの標準プライベート名をVPC内で解決する。カスタムメトリクスは`cloudwatch:PutMetricData`ではなくCloudWatch LogsのEMFを使うため、`monitoring` Interface Endpointは作成しない。今回の低コスト検証プロファイルではInterface Endpointを1AZに限定する。Internal ALBは異なる2AZのsubnetを要求するためALBだけは2AZだが、cross-zone routing先となるtargetは選択AZに1つだけで、選択AZ障害時はサービスが停止する。HA構成ではECS task、Endpointも2AZ以上へ拡張する。
 
+
 VPC Peeringは非推移である。Common→Prod、Common→UATのルートだけを作り、Prod→UATのルートは作らない。CIDR重複はPeering作成前に検査する。
+
+Lambda⑥ Payload GuardはVPC外のREQUEST authorizerで、Private API GatewayからLambda service integrationを介して呼ぶ。関数間invokeにVPC内のENI/SG/routeは使わず、Lambda resource policyで対象REST API ARN/SourceArn/SourceAccountを限定する。実行Roleは指定Log Groupへの書込みだけで、Prod/UAT/Secret/SQS/DynamoDBへ通信する経路を持たない。
 
 ## 2. SG境界
 

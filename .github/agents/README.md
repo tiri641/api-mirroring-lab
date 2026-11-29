@@ -4,15 +4,27 @@
 
 ## レビュー実行手順
 
-1. Orchestratorと変更ownerは実装/文書修正前に不変条件行を埋め、各行の正本・派生文書・IAM/SG・Runbook・TC・checkerと担当者を固定する。
-2. Agent review前に静的checker、旧値/状態名検索、要件-TC集合比較、diff whitespace、機密情報workflow定義の構文を実行する。失敗はreviewerへ持ち込まずownerが先に解消し、未実行項目は証跡上で分ける。
-3. worktreeをcleanにし、base SHA・candidate SHA・対象差分を固定する。全レビュー中に変更しない。
-4. `docs/reviews/phase-0-consistency-matrix.md`から変更された不変条件と直接参照文書を役割別に割り当てる。独立reviewerは同一候補SHAに対して同じreview batchで起動し、個別の順番待ちで指摘を小出しにしない。無関係な全ファイルの重複精読は避ける。
-5. レビューは独立コンテキスト・読み取り専用とする。candidate SHAに存在する再現可能な問題だけを報告し、履歴上の修正済み指摘や未実施AWS試験を欠陥として再掲しない。事実・推測・未検証事項を分ける。
-6. Orchestratorは同じ根本原因を一つのfindingへ統合し、正本・関連設定/IAM/SG・Runbook・受入テスト・checkerまで一括修正する。Critical/HighとMediumは修正し、Lowは理由付きで処置する。
-7. 修正後は新candidate SHAを作り、変更された不変条件のownerと隣接するcross-cut reviewerを同じbatchで再確認させる。旧SHAの承認は流用しない。全reviewerを一律に何度も再起動しない。
-8. 各findingにroot-cause IDを付け、初回検出/修正SHA/再確認SHA/回帰テストを記録する。同じ根本原因の再発は既存IDへ結び付け、レビュー定義またはcheckerの改善を同一PRに加える。
-9. 結果に対象SHA、担当範囲、不変条件、重要度別件数、file/line、条件、影響、修正案、再確認、未検証事項を記録する。指摘ゼロでも範囲と未検証事項を書く。
+### 変更中
+
+1. Orchestratorとownerは最初に`docs/reviews/phase-0-consistency-matrix.md`のInvariant IDを選び、各Invariantについて正本、依存文書、IAM/SG、状態遷移、Runbook、受入台帳、個別TC、checkerを依存リストへ書く。新しい指摘には新IDを割り当てる。
+2. 変更前にInvariantの上限/下限、状態、所有者、失敗窓、永続化点、ACK/副作用点を列挙する。カウンタは論理操作/HTTP送信/Lambda実行/SQS配信/manual replayを、サイズはraw body/serialized event/queue attributes/DB itemを別々に扱う。どの値をどの証跡で検証するかを先に決める。
+3. 仕様・設計を直す前に、checkerのmutation regressionへ「このInvariantを壊す変異」を追加し、基準状態Green→変異後Redを確認する。テストhelperはmutation前に基準状態がGreenであることを必須にする。文書だけの変更でも、TC境界とcheckerの期待値を同じInvariant IDへ結びつける。
+4. Invariant IDごとに単一ownerを置き、同じファイルを同時編集しない。ownerが正本から派生文書へ更新し、checker、mutation regression、対象テスト、旧値検索を実行する。基準状態の失敗やmutationの誤検出はレビュー前に解消する。
+
+### 候補固定とレビュー
+
+5. 変更が揃った後、テスト・checkerを実行してcommitする。branch/worktreeがcleanであることを確認してからbase SHAとcandidate SHAを記録する。
+6. 固定したsnapshot上で`git diff --check <base SHA> <candidate SHA>`、checker、機密情報scan、旧値検索を再実行し、実行コマンドと結果を記録する。これらはcandidate SHAの証拠であり、別のworktree/index差分で代用しない。
+7. `docs/reviews/phase-0-consistency-matrix.md`から変更Invariant IDと隣接境界を役割別に割り当てる。各reviewerに担当Invariant、対象ファイル、境界/失敗窓、重複確認先を明示する。独立reviewerは同じcandidate SHAを同一review batchで読む。レビュー開始後はworktreeを変更しない。
+8. Reviewerは独立コンテキスト・読み取り専用で、割当Invariantの全依存先と上限/上限+1、状態遷移、失敗/timeout/crash窓、認証/権限を一度のパスで確認する。レビューの小分け提出は禁止し、findingはcandidate SHAにある再現可能な問題だけをまとめて提出する。修正済み履歴や未実施AWS試験を欠陥として再掲せず、事実・推測・未検証事項を分ける。
+
+### 指摘処理
+
+9. Orchestratorは同じ根本原因を一つにまとめ、findingにInvariant ID、file/line、再現入力、期待/実際の差、影響範囲、修正案、回帰テストを付ける。正本・依存文書・IAM/SG・Runbook・受入テスト・checkerを同じ変更セットで直す。
+10. 修正前にfindingの説明どおりのmutation/failing testが再現することを確認する。修正後は同じ回帰がGreen、従来の回帰もGreenであることを確認する。再現しない指摘は修正せず、根拠を付して誤検出/未検証として分類する。
+11. 修正後は新候補SHAを固定し、変更したInvariant IDのownerと隣接cross-cut reviewerだけを同一batchで再確認する。旧SHAの承認は流用せず、影響しない役割を機械的に再起動しない。
+12. 各findingにroot-cause ID、初回検出SHA、修正SHA、再確認SHA、回帰テストを記録する。同じ原因が再発したらレビュー手順、担当Agent指示、mutation regressionを同じPRで改善する。
+13. Critical/Highが0件であることを確認する。Mediumは修正し、Lowは理由を記録する。指摘ゼロでも対象SHA、Invariant ID、確認範囲、実施コマンド、未検証事項を残す。
 
 ## 担当範囲と招集条件
 
@@ -35,5 +47,3 @@
 ## 指摘フォーマット
 
 各指摘は`Critical / High / Medium / Low`、対象file/line、正本契約、再現条件、影響、具体的修正案、必要な回帰テストを含める。同一原因の重複指摘は1件に統合する。推測はfindingにせず未検証事項に分け、秘密値を出力しない。
-
-\n

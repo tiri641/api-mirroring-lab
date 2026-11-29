@@ -9,6 +9,9 @@
   "allowedRuntimeConfigPaths": [
     "SERVICE_B_BASE_URL"
   ],
+  "allowedServiceBOrigins": [
+    "https://api.example.internal"
+  ],
   "freezeCommit": null,
   "files": [],
   "generatedAt": null,
