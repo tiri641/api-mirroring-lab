@@ -747,8 +747,8 @@ def check_secret_scan_workflow() -> None:
         "GITLEAKS_ENABLE_COMMENTS: 'false'",
         "GITLEAKS_ENABLE_UPLOAD_ARTIFACT: 'false'",
         "--all --full-history",
-        "git --redact",
-        "dir --redact",
+        "git --config /repo/.gitleaks.toml --redact",
+        "dir --config /repo/.gitleaks.toml --redact",
         "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1",
     )
     for item in required:
